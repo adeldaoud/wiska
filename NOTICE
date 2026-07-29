@@ -1,0 +1,24 @@
+NOTICE — Wiska
+
+Wiska (from the Swedish "viska", to whisper) is a derivative work of WhisperWriter
+(https://github.com/savbell/whisper-writer, forked from the default branch in
+early 2026), Copyright (C) savbell and contributors, licensed under the
+GNU General Public License v3.0.
+
+Modifications and original components
+Copyright (C) 2026 Adel Daoud (https://www.adeldaoud.com).
+
+The fork diverged in 2026 and was modified extensively: NVIDIA Parakeet
+ONNX dictation engine, always-on microphone with pre-roll, Win32
+low-level hotkey architecture with self-healing watchdog, context-aware
+proper-noun correction, bilingual English/Swedish support, local corpus
+and self-measurement system, AI cleanup tiers, and a concurrent
+transcription roadmap.
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the
+Free Software Foundation, either version 3 of the License, or (at your
+option) any later version. See LICENSE for the full text.
+
+Third-party models, datasets, and libraries are credited in
+THIRD_PARTY_NOTICES.md.

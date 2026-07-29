@@ -1,0 +1,3 @@
+# Audio files live here — they're gitignored by default (see tests/benchmark/.gitignore).
+# Copy .wav files from logs/audio/ (LocalWisper debug recordings) or drop your own.
+# The sample manifest expects sv001.wav ... en002.wav; edit manifest if your names differ.

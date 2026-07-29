@@ -1,0 +1,392 @@
+# Configuration options for the Whisper models
+model_options:
+  use_api:
+    value: false
+    type: bool
+    description: "Toggle to choose whether to use the OpenAI API or a local Whisper model for transcription."
+
+  # Common configuration options for both API and local models
+  common:
+    vocabulary:
+      value: ""
+      type: str
+      description: Comma-separated custom terms biased into recognition
+    language:
+      value: null
+      type: str
+      description: "The language code for the transcription in ISO-639-1 format."
+    temperature:
+      value: 0.0
+      type: float
+      description: "Controls the randomness of the transcription output. Lower values make the output more focused and deterministic."
+    initial_prompt:
+      value: null
+      type: str
+      description: "A string used as an initial prompt to condition the transcription. More info: https://platform.openai.com/docs/guides/speech-to-text/prompting"
+
+  # Configuration options for the OpenAI API
+  api:
+    model:
+      value: whisper-1
+      type: str
+      description: "The model to use for transcription. Currently only 'whisper-1' is available."
+    base_url:
+      value: https://api.openai.com/v1
+      type: str
+      description: "The base URL for the API. Can be changed to use a local API endpoint."
+    api_key:
+      value: null
+      type: str
+      description: "Your API key for the OpenAI API. Required for non-local API usage."
+
+  # Configuration options for the faster-whisper model
+  local:
+    model:
+      value: small
+      type: str
+      description: "File-transcription backend. Default 'small' = vanilla whisper-small (fast, moderate accuracy). For Swedish-heavy use, try 'KBLab/kb-whisper-small' — Swedish-specialized fine-tune with ~2× better Swedish WER at the same size and comparable English performance (FLEURS 2026-04-15, issue #42). Larger models (large-v3-turbo, large-v3) trade latency for accuracy."
+      options:
+        - small
+        - KBLab/kb-whisper-small
+        - KBLab/kb-whisper-medium
+        - KBLab/kb-whisper-large
+        - large-v3-turbo
+        - turbo
+        - base
+        - base.en
+        - tiny
+        - tiny.en
+        - small.en
+        - medium
+        - medium.en
+        - large
+        - large-v1
+        - large-v2
+        - large-v3
+    device:
+      value: auto
+      type: str
+      description: "The device to run the local Whisper model on. Use 'cuda' for NVIDIA GPUs, 'cpu' for CPU-only processing, or 'auto' to let the system automatically choose the best available device."
+      options:
+        - auto
+        - cuda
+        - cpu
+    compute_type:
+      value: auto
+      type: str
+      description: "The compute type to use for the local Whisper model."
+      options:
+        - auto
+        - default
+        - float32
+        - float16
+        - int8
+    condition_on_previous_text:
+      value: true
+      type: bool
+      description: "Set to true to use the previously transcribed text as a prompt for the next transcription request."
+    vad_filter:
+      value: false
+      type: bool
+      description: "Set to true to use a voice activity detection (VAD) filter to remove silence from the recording."
+    model_path:
+      value: null
+      type: str
+      description: "The path to the local Whisper model. If not specified, the default model will be downloaded."
+
+# Configuration options for activation and recording
+recording_options:
+  activation_key:
+    value: capslock
+    type: str
+    description: "The keyboard shortcut to activate the recording and transcribing process. Separate keys with a '+'. Default capslock matches README docs. Avoid combos that include 'space' or other printable keys — pynput cannot suppress individual keystrokes on Windows, so the space will leak through to whatever window has focus."
+  input_backend:
+    value: auto
+    type: str
+    description: "The input backend to use for detecting key presses. 'auto' will try to use the best available backend."
+    options:
+      - auto
+      - evdev
+      - pynput
+  recording_mode:
+    value: hold_to_record
+    type: str
+    description: "The recording mode to use. Default hold_to_record matches README. Options include continuous (auto-restart recording after pause in speech until activation key is pressed again), voice_activity_detection (stop recording after pause in speech), press_to_toggle (stop recording when activation key is pressed again), hold_to_record (stop recording when activation key is released)."
+    options:
+      - continuous
+      - voice_activity_detection
+      - press_to_toggle
+      - hold_to_record
+  sound_device:
+    value: null
+    type: str
+    description: "The numeric index of the sound device to use for recording. To find device numbers, run `python -m sounddevice`"
+  sample_rate:
+    value: 16000
+    type: int
+    description: "The sample rate in Hz to use for recording."
+  silence_duration:
+    value: 500
+    type: int
+    description: "The duration in milliseconds to wait for silence before stopping the recording. Lower values feel snappier but can cut off mid-sentence pauses."
+  min_duration:
+    value: 100
+    type: int
+    description: "The minimum duration in milliseconds for a recording to be processed. Recordings shorter than this will be discarded."
+  dictation_backend:
+    value: parakeet
+    type: str
+    description: "Backend for live dictation. 'parakeet' = NVIDIA Parakeet TDT v3 (fast on CPU, default). 'whisper' = faster-whisper with the model set in dictation_model. Setting this to 'parakeet' means the Whisper dictation_model is NOT eagerly loaded at startup (saves ~2.6 GB VRAM / RAM, see #29)."
+    options:
+      - parakeet
+      - whisper
+  dictation_model:
+    value: base
+    type: str
+    description: "Whisper model for live dictation — ONLY loaded when dictation_backend is 'whisper'. Not loaded for Parakeet. Smaller = faster. File transcription uses model_options.local.model regardless. Set to null to share the file-transcription model."
+    options:
+      - tiny
+      - tiny.en
+      - base
+      - base.en
+      - small
+      - small.en
+      - medium
+      - medium.en
+      - large-v3-turbo
+
+# Post-processing options for the transcribed text
+post_processing:
+  writing_key_press_delay:
+    value: 0.005
+    type: float
+    description: "The delay in seconds between each key press when writing the transcribed text."
+  remove_trailing_period:
+    value: false
+    type: bool
+    description: "Set to true to remove the trailing period from the transcribed text."
+  add_trailing_space:
+    value: true
+    type: bool
+    description: "Set to true to add a space to the end of the transcribed text."
+  remove_capitalization:
+    value: false
+    type: bool
+    description: "Set to true to convert the transcribed text to lowercase."
+  input_method:
+    value: pynput
+    type: str
+    description: "The method to use for simulating keyboard input."
+    options:
+      - pynput
+      - ydotool
+      - dotool
+
+# Miscellaneous settings
+misc:
+  print_to_terminal:
+    value: true
+    type: bool
+    description: "Set to true to print the script status and transcribed text to the terminal."
+  hide_status_window:
+    value: false
+    type: bool
+    description: "Set to true to hide the status window during operation."
+  noise_on_completion:
+    value: false
+    type: bool
+    description: "Set to true to play a noise after the transcription has been typed out."
+
+# LocalWisper: Hotkey options
+hotkey_options:
+  hold_threshold_ms:
+    value: 500
+    type: int
+    description: "Hold duration threshold in ms for single-key hotkeys (e.g., space). Only applies when activation_key is a single key without modifiers."
+
+# LocalWisper: Language detection
+language_options:
+  primary:
+    value: en
+    type: str
+    description: "Primary language code (ISO-639-1). Used as default when auto-detection is uncertain."
+  secondary:
+    value: sv
+    type: str
+    description: "Secondary language code (ISO-639-1). If detected with confidence above threshold, used instead of primary."
+  auto_detect_threshold:
+    value: 0.8
+    type: float
+    description: "Confidence threshold for switching to secondary language. Range: 0.0-1.0."
+
+# LocalWisper: Speaker diarization (file transcription mode)
+diarization_options:
+  enabled:
+    value: false
+    type: bool
+    description: "Enable speaker diarization for file transcription."
+  backend:
+    value: pyannote
+    type: str
+    description: "Diarization backend to use."
+    options:
+      - pyannote
+  model_path:
+    value: ./models/pyannote
+    type: str
+    description: "Path to cache diarization models."
+  hf_token:
+    value: null
+    type: str
+    description: "HuggingFace access token for downloading gated pyannote models. Can also be set via HF_TOKEN environment variable."
+  min_speakers:
+    value: null
+    type: int
+    description: "Minimum number of speakers to detect. null = auto-detect."
+  max_speakers:
+    value: null
+    type: int
+    description: "Maximum number of speakers to detect. null = auto-detect."
+
+# LocalWisper: Smart text formatting
+formatting_options:
+  enabled:
+    value: true
+    type: bool
+    description: "Enable smart text formatting for transcription output."
+  remove_fillers:
+    value: true
+    type: bool
+    description: "Remove filler words (um, uh, eh, like) from transcription."
+  voice_commands:
+    value: true
+    type: bool
+    description: "Convert spoken commands to formatting (e.g., 'new line' -> newline, 'period' -> .)."
+  auto_capitalize:
+    value: true
+    type: bool
+    description: "Auto-capitalize first word and words after sentence-ending punctuation."
+
+# LocalWisper: Output options
+output_options:
+  typing_method:
+    value: clipboard
+    type: str
+    description: "Method for inserting transcribed text. 'clipboard' pastes via Ctrl+V (faster), 'keypress' types character-by-character."
+    options:
+      - clipboard
+      - keypress
+  file_transcript_dir:
+    value: null
+    type: str
+    description: "Default output directory for file transcriptions. null = same directory as input file."
+
+# LocalWisper: Modes — auto-switched based on focused app, also manually selectable via tray menu
+modes:
+  active_mode:
+    value: dictation
+    type: str
+    description: "The currently active dictation mode. Auto-switches based on focused app (Outlook=email, VS Code=code, Obsidian=notes). Manual override via tray menu."
+    options:
+      - dictation
+      - email
+      - notes
+      - code
+  definitions:
+    dictation:
+      description: "General dictation with grammar cleanup"
+    email:
+      description: "Email composition — professional tone"
+    notes:
+      description: "Meeting notes — bullet points"
+    code:
+      description: "Technical writing and code comments"
+
+# LocalWisper: AI post-processing (Smart Cleanup + Smart Edit)
+ai_processing:
+  enabled:
+    value: false
+    type: bool
+    description: "Enable Smart Cleanup — Gemma post-processes each dictation to fix transcription errors and remove fillers."
+  system_prompt:
+    value: "You are a speech-to-text post-processor. The user will give you a raw transcription from a voice dictation system. Your ONLY job is to lightly clean it:\n- Fix misspelled proper nouns and names\n- Fix obvious transcription errors (wrong word substitutions)\n- Fix punctuation and capitalization\n- Remove filler words (um, uh, like) only if clearly fillers\n- Do NOT change meaning, tone, style, or add any content\n- Do NOT respond conversationally - return ONLY the corrected text\n- If the text is already correct, return it unchanged"
+    type: str
+    description: "System prompt for Smart Cleanup. Instructs the LLM how to process dictation text. The per-dictation language lock, vocabulary, and style hints are appended automatically."
+  excluded_words:
+    value: ""
+    type: str
+    description: "Comma-separated words that should NEVER be corrected by the fuzzy matcher. Add words here when you notice a bad correction (e.g. 'tasks' being changed to 'Talks'). These are merged with the built-in protected words list. Example: 'talks, tasks, push, sure'"
+  cleanup_model:
+    value: e4b-q4
+    type: str
+    description: "Which Gemma model to use for Smart Cleanup. 'e4b-q4' = best quality/RAM tradeoff (4B params, Q4 quantization, ~5 GB, slow first load). 'e4b-q8' = highest quality but needs 16+ GB free RAM. 'e2b-q8' = fastest/smallest but lower quality. See issue #49 for quantization explainer."
+    options:
+      - e4b-q4
+      - e4b-q8
+      - e2b-q8
+  provider:
+    value: local
+    type: str
+    description: "AI provider for Smart Cleanup. 'local' = Gemma via llama-cpp-python (offline, free). 'claude_cli' = Claude via the CLI (fast, high quality, uses your existing CLI auth). 'ollama' = local model via Ollama server (install from ollama.com, fast on GPU). 'anthropic' = Claude via Python SDK (needs ANTHROPIC_API_KEY). 'openai_compatible' = any OpenAI-compatible server."
+    options:
+      - local
+      - claude_cli
+      - ollama
+      - anthropic
+      - openai_compatible
+  ollama_model:
+    value: gemma3:1b
+    type: str
+    description: "Model to use when provider is 'ollama'. Install models with 'ollama pull <name>'. Smaller = faster on CPU; larger = better quality on GPU."
+    options:
+      - gemma3:1b
+      - gemma3:4b
+      - phi4-mini
+      - qwen2.5:3b
+      - llama3.2:3b
+  claude_cli_model:
+    value: haiku
+    type: str
+    description: "Claude model to use when provider is 'claude_cli'. 'haiku' is fastest (~200ms). 'sonnet' is smarter but slower (~500ms)."
+    options:
+      - haiku
+      - sonnet
+      - opus
+  always_clean:
+    value: true
+    type: bool
+    description: "Always run AI cleanup on every dictation, regardless of length. Turn OFF only if cleanup is slow (5+ seconds) and you want to skip short well-formed text (~55% of dictations)."
+
+# LocalWisper: Logging
+logging_options:
+  level:
+    value: INFO
+    type: str
+    description: "Log level for the application."
+    options:
+      - DEBUG
+      - INFO
+      - WARNING
+      - ERROR
+
+corpus_options:
+  enabled:
+    value: false
+    type: bool
+    description: "Enable corpus collection — writes each dictation's audio + metadata sidecar JSON to the corpus path for longitudinal benchmarking."
+  path:
+    value: "~/wiska-corpus"
+    type: str
+    description: "Root folder for the corpus. Use a Dropbox-synced path so multiple machines can contribute. Per-hostname subdirectories prevent collisions."
+  capture_sent_emails:
+    value: false
+    type: bool
+    description: "Hook Outlook's ItemSend event to capture final email body when user sends. Diffs paste-vs-final = free pseudo-ground-truth for post-editing."
+  user_id:
+    value: "unknown"
+    type: str
+    description: "Short stable identifier for the dictating user (e.g. 'taylor', 'stellan'). Distinguishes speakers when multiple users share a corpus. Required to be unique per person."
+  user_display_name:
+    value: ""
+    type: str
+    description: "Human-readable name of the user (e.g. 'Taylor Quinn'). Used in reports and the users.json rollup."

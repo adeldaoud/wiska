@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+title: "Wiska"
+message: "If you use this software in your research, please cite it as below."
+type: software
+authors:
+  - family-names: Daoud
+    given-names: Adel
+repository-code: "https://github.com/adeldaoud/wiska"
+abstract: >-
+  Local-first voice dictation for Windows. Push-to-talk speech recognition
+  (English and Swedish) running entirely on-device, with context-aware
+  proper-noun correction and an opt-in local corpus for self-measurement
+  of transcription accuracy.
+license: GPL-3.0
+version: 1.0.0
+date-released: "2026-07-28"
+keywords:
+  - dictation
+  - speech recognition
+  - privacy
+  - local-first
