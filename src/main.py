@@ -299,7 +299,7 @@ class WhisperWriterApp(QObject):
     def __init__(self):
         super().__init__()
         self.app = QApplication(sys.argv)
-        self.app.setWindowIcon(QIcon(os.path.join('assets', 'ww-logo.png')))
+        self.app.setWindowIcon(QIcon(os.path.join('assets', 'wiska-logo.png')))
         self.is_transcribing_file = False
         self._hotkey_registered = False
         self._hotkey_filter = None
@@ -593,9 +593,9 @@ class WhisperWriterApp(QObject):
     def _make_state_icon(self, state: str) -> 'QIcon':
         """Overlay a colored status dot on the base logo for the given state."""
         from PyQt5.QtGui import QPixmap, QPainter, QColor, QBrush, QPen
-        base = QPixmap(os.path.join('assets', 'ww-logo.png'))
+        base = QPixmap(os.path.join('assets', 'wiska-logo.png'))
         if base.isNull():
-            return QIcon(os.path.join('assets', 'ww-logo.png'))
+            return QIcon(os.path.join('assets', 'wiska-logo.png'))
         pm = QPixmap(base)  # copy so we don't paint on the cached asset
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -629,7 +629,7 @@ class WhisperWriterApp(QObject):
             logger.debug("tray state update failed: %s", e)
 
     def create_tray_icon(self):
-        self.tray_icon = QSystemTrayIcon(QIcon(os.path.join('assets', 'ww-logo.png')), self.app)
+        self.tray_icon = QSystemTrayIcon(QIcon(os.path.join('assets', 'wiska-logo.png')), self.app)
         self._mic_state = "preroll"  # default at startup
         tray_menu = QMenu()
 
@@ -1301,7 +1301,7 @@ def _acquire_single_instance_lock():
             from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
             from PyQt5.QtGui import QIcon
             _app = QApplication.instance() or QApplication(sys.argv)
-            tray = QSystemTrayIcon(QIcon(os.path.join('assets', 'ww-logo.png')))
+            tray = QSystemTrayIcon(QIcon(os.path.join('assets', 'wiska-logo.png')))
             tray.show()
             tray.showMessage(
                 "LocalWisper already running",

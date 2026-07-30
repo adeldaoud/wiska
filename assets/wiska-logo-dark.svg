@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
+  <!-- Wiska Wave-W, dark-background variant: cream bars, same live-voice center. -->
+  <g stroke-linecap="round" stroke-width="11" fill="none">
+    <line x1="24" y1="34" x2="24" y2="86" stroke="#F7F3E8"/>
+    <line x1="42" y1="56" x2="42" y2="86" stroke="#F7F3E8"/>
+    <line x1="60" y1="44" x2="60" y2="86" stroke="#E8B84B"/>
+    <line x1="78" y1="56" x2="78" y2="86" stroke="#F7F3E8"/>
+    <line x1="96" y1="34" x2="96" y2="86" stroke="#F7F3E8"/>
+  </g>
+</svg>

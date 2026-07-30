@@ -13,6 +13,6 @@ if sys.stderr is None:
 
 from dotenv import load_dotenv
 
-print('Starting WhisperWriter...')
+print('Starting Wiska...')
 load_dotenv()
 subprocess.run([sys.executable, os.path.join('src', 'main.py')])

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/wiska-logo-dark.svg">
+  <img src="assets/wiska-logo.svg" alt="Wiska" width="96" height="96">
+</picture>
+
 # Wiska
 
 Local-first voice dictation for Windows, from the Swedish *viska*, to whisper. Hold CapsLock, speak, release — the text appears in any app. Speech recognition runs entirely on your machine: no cloud, no account, no subscription.
@@ -312,11 +317,18 @@ audited releases. Current priorities, in rough order:
 
 ## Credits
 
-- [savbell/whisper-writer](https://github.com/savbell/whisper-writer) — original project this is forked from
-- [NVIDIA Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) — transcription model
-- [onnx-asr](https://github.com/istupakov/onnx-asr) — lightweight ONNX wrapper for Parakeet
-- [Google Gemma 4](https://deepmind.google/models/gemma/gemma-4/) — local LLM for smart editing
-- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — Whisper backend
+Wiska exists because of the projects it stands on:
+
+- [savbell/whisper-writer](https://github.com/savbell/whisper-writer) — the original project this is forked from (GPL-3.0); see [NOTICE](NOTICE)
+- [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) — the transcription model (CC-BY-4.0)
+- [onnx-asr](https://github.com/istupakov/onnx-asr) — lightweight ONNX wrapper for Parakeet (Apache-2.0)
+- [Google Gemma](https://deepmind.google/models/gemma/) — optional local LLM for smart editing (Gemma Terms of Use)
+- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — Whisper backend for file transcription (MIT)
+- [pyannote.audio](https://github.com/pyannote/pyannote-audio) — optional speaker diarization (MIT; gated models)
+- [FLEURS](https://huggingface.co/datasets/google/fleurs) — benchmark fixture text (CC-BY-4.0, Conneau et al. 2022)
+
+The complete library-by-library inventory with licenses is in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 
