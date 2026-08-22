@@ -47,11 +47,11 @@ def test_save_dictation_creates_files():
             window_title="RE: Halfway Seminar",
             context_source="outlook_com",
             context_text="Body of the email with Luna Bar and Sundsgatan mentioned.",
-            context_proper_nouns=["Luna Bar", "Sundsgatan", "Stellan Ek"],
-            email_sender_name="Annika Bergfors",
-            email_sender_address="annika.bergfors@example.edu",
+            context_proper_nouns=["Cedar Cafe", "Solgatan", "Stellan Vale"],
+            email_sender_name="Sanna Belfor",
+            email_sender_address="sanna.belfor@example.edu",
             email_subject="RE: Halfway Seminar",
-            email_recipients=["taylor.quinn@example.edu", "mikael.strand@example.edu"],
+            email_recipients=["taylor.quinn@example.edu", "milo.soren@example.edu"],
             parakeet_raw="Lunna Bar på sundingsgatan klockan fem",
             fuzzy_corrected="Luna Bar på Sundsgatan klockan fem",
             pipeline_final="Luna Bar på Sundsgatan klockan fem",
@@ -86,7 +86,7 @@ def test_save_dictation_creates_files():
         assert sidecar["schema_version"] == "1.0.0"
         assert sidecar["machine"]["hostname"] == hostname
         assert sidecar["machine"]["git_commit"] == "testcommit"
-        assert sidecar["email"]["sender_name"] == "Annika Bergfors"
+        assert sidecar["email"]["sender_name"] == "Sanna Belfor"
         assert sidecar["email"]["recipient_count"] == 2
         assert sidecar["email"]["thread_id"].startswith("t_")
         assert sidecar["email"]["chain_position"] == 1
@@ -104,7 +104,7 @@ def test_context_file_dedup():
     from corpus_logger import DictationRecord, save_dictation
 
     with tempfile.TemporaryDirectory() as td:
-        same_context = "Body referring to Luna Bar, Sundsgatan, and Stellan Ek."
+        same_context = "Body referring to Cedar Cafe, Solgatan, and Stellan Vale."
         rec1 = DictationRecord(
             audio=_make_test_audio(1.5), duration_s=1.5,
             context_text=same_context, context_proper_nouns=["Luna Bar"],
@@ -172,17 +172,17 @@ def test_load_merged_machines_from_per_machine_files():
         machines_dir = Path(td) / "machines"
         machines_dir.mkdir(parents=True, exist_ok=True)
         (machines_dir / "laptop.json").write_text(json.dumps({
-            "hostname": "laptop", "os": "Windows 11", "first_seen": "2026-04-14"
+            "hostname": "laptop", "os": "Windows 11", "first_seen": "2030-01-02"
         }), encoding="utf-8")
         (machines_dir / "desktop.json").write_text(json.dumps({
-            "hostname": "desktop", "os": "Windows 11", "first_seen": "2026-04-15"
+            "hostname": "desktop", "os": "Windows 11", "first_seen": "2030-01-03"
         }), encoding="utf-8")
 
         merged = load_merged_machines(td)
         assert "laptop" in merged
         assert "desktop" in merged
-        assert merged["laptop"]["first_seen"] == "2026-04-14"
-        assert merged["desktop"]["first_seen"] == "2026-04-15"
+        assert merged["laptop"]["first_seen"] == "2030-01-02"
+        assert merged["desktop"]["first_seen"] == "2030-01-03"
 
 
 def test_load_merged_users_unions_hostnames():
@@ -194,20 +194,20 @@ def test_load_merged_users_unions_hostnames():
         users_dir.mkdir(parents=True, exist_ok=True)
         (users_dir / "taylor-laptop.json").write_text(json.dumps({
             "user_id": "taylor", "display_name": "Taylor Quinn",
-            "hostname": "laptop", "first_seen": "2026-04-14", "last_seen": "2026-04-14",
+            "hostname": "laptop", "first_seen": "2030-01-02", "last_seen": "2030-01-02",
         }), encoding="utf-8")
         (users_dir / "taylor-desktop.json").write_text(json.dumps({
             "user_id": "taylor", "display_name": "Taylor Quinn",
-            "hostname": "desktop", "first_seen": "2026-04-15", "last_seen": "2026-04-15",
+            "hostname": "desktop", "first_seen": "2030-01-03", "last_seen": "2030-01-03",
         }), encoding="utf-8")
 
         merged = load_merged_users(td)
         assert "taylor" in merged
         assert sorted(merged["taylor"]["hostnames"]) == ["desktop", "laptop"]
         # first_seen should be the earliest
-        assert merged["taylor"]["first_seen"] == "2026-04-14"
+        assert merged["taylor"]["first_seen"] == "2030-01-02"
         # last_seen should be the latest
-        assert merged["taylor"]["last_seen"] == "2026-04-15"
+        assert merged["taylor"]["last_seen"] == "2030-01-03"
 
 
 def test_load_merged_machines_falls_back_to_legacy():
@@ -217,7 +217,7 @@ def test_load_merged_machines_falls_back_to_legacy():
     with tempfile.TemporaryDirectory() as td:
         legacy = Path(td) / "machines.json"
         legacy.write_text(json.dumps({
-            "old-host": {"os": "Windows 10", "first_seen": "2026-01-01"}
+            "old-host": {"os": "Windows 10", "first_seen": "2029-12-01"}
         }), encoding="utf-8")
 
         merged = load_merged_machines(td)
@@ -265,7 +265,7 @@ def test_multiple_users_on_same_corpus():
     from corpus_logger import DictationRecord, save_dictation, load_merged_users
 
     with tempfile.TemporaryDirectory() as td:
-        for uid, name in [("taylor", "Taylor Quinn"), ("stellan", "Stellan Ek")]:
+        for uid, name in [("taylor", "Taylor Quinn"), ("stellan", "Stellan Vale")]:
             rec = DictationRecord(
                 audio=_make_test_audio(1.0), duration_s=1.0,
                 user_id=uid, user_display_name=name,
@@ -278,7 +278,7 @@ def test_multiple_users_on_same_corpus():
         assert "taylor" in merged
         assert "stellan" in merged
         assert merged["taylor"]["display_name"] == "Taylor Quinn"
-        assert merged["stellan"]["display_name"] == "Stellan Ek"
+        assert merged["stellan"]["display_name"] == "Stellan Vale"
 
 
 def _run_all():

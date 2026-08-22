@@ -17,8 +17,8 @@ from tests.benchmark.metrics import compute_wer, normalize_text, compute_pnr, co
 
 
 def test_normalize_preserves_accents():
-    assert normalize_text("På Sundsgatan!") == "på sundsgatan"
-    assert normalize_text("Smörgås, Ångström.") == "smörgås ångström"
+    assert normalize_text("På Solgatan!") == "på solgatan"
+    assert normalize_text("Brodén, Åström.") == "brodén åström"
 
 
 def test_wer_perfect():
@@ -38,17 +38,17 @@ def test_wer_partial():
 def test_wer_swedish_case_and_punct():
     # Normalizer should handle these
     wer = compute_wer(
-        "Luna Bar på Sundsgatan klockan fem",
-        "luna bar på sundsgatan klockan fem.",
+        "Velora på Solgatan klockan fem",
+        "velora på solgatan klockan fem.",
     )
     assert wer == 0.0
 
 
 def test_pnr_all_found():
     recall, missed = compute_pnr(
-        reference="Luna Bar på Sundsgatan",
-        hypothesis="Luna Bar på Sundsgatan klockan fem",
-        proper_nouns=["Luna Bar", "Sundsgatan"],
+        reference="Velora på Solgatan",
+        hypothesis="Velora på Solgatan klockan fem",
+        proper_nouns=["Velora", "Solgatan"],
     )
     assert recall == 1.0
     assert missed == []
@@ -56,39 +56,39 @@ def test_pnr_all_found():
 
 def test_pnr_none_found():
     recall, missed = compute_pnr(
-        reference="Luna Bar på Sundsgatan",
+        reference="Velora på Solgatan",
         hypothesis="svåringsgatan är underligt",
-        proper_nouns=["Luna Bar", "Sundsgatan"],
+        proper_nouns=["Velora", "Solgatan"],
     )
     assert recall == 0.0
-    assert set(missed) == {"Luna Bar", "Sundsgatan"}
+    assert set(missed) == {"Velora", "Solgatan"}
 
 
 def test_pnr_partial():
     recall, missed = compute_pnr(
-        reference="Luna Bar på Sundsgatan",
-        hypothesis="Luna Bar på något gata",
-        proper_nouns=["Luna Bar", "Sundsgatan"],
+        reference="Velora på Solgatan",
+        hypothesis="Velora på något gata",
+        proper_nouns=["Velora", "Solgatan"],
     )
     assert recall == 0.5
-    assert missed == ["Sundsgatan"]
+    assert missed == ["Solgatan"]
 
 
 def test_pnr_case_insensitive():
     recall, _ = compute_pnr(
-        reference="Mikael kommer",
-        hypothesis="mikael kommer",
-        proper_nouns=["Mikael"],
+        reference="Darin kommer",
+        hypothesis="darin kommer",
+        proper_nouns=["Darin"],
     )
     assert recall == 1.0
 
 
 def test_pnr_inflected_suffix():
-    # Swedish inflection: Sundsgatan -> Sundsgatans — substring match allows this
+    # Swedish inflection: Solgatan -> Solgatans — substring match allows this
     recall, missed = compute_pnr(
-        reference="Sundsgatans bästa",
-        hypothesis="Sundsgatans bästa",
-        proper_nouns=["Sundsgatan"],
+        reference="Solgatans bästa",
+        hypothesis="Solgatans bästa",
+        proper_nouns=["Solgatan"],
     )
     assert recall == 1.0
 
@@ -102,7 +102,7 @@ def test_pnr_empty_list():
 def test_lang_fidelity_swedish_stays_swedish():
     # The Gemma bug we had — this is the regression test
     result = compute_lang_fidelity(
-        hypothesis="Jag tänkte att vi ska träffas imorgon på Sundsgatan",
+        hypothesis="Jag tänkte att vi ska träffas imorgon på Solgatan",
         expected_lang="sv",
     )
     assert result == 1
@@ -111,7 +111,7 @@ def test_lang_fidelity_swedish_stays_swedish():
 def test_lang_fidelity_swedish_translated_to_english():
     # What the Gemma bug looked like — must catch this
     result = compute_lang_fidelity(
-        hypothesis="I was thinking we could meet tomorrow on Sund Street",
+        hypothesis="I was thinking we could meet tomorrow on Odin's Street",
         expected_lang="sv",
     )
     assert result == 0

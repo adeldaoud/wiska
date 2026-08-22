@@ -1,5 +1,15 @@
 import yaml
 import os
+import sys
+
+
+_SOURCE_DIR = os.path.dirname(os.path.abspath(__file__))
+_SOURCE_CONFIG_PATH = os.path.join(_SOURCE_DIR, 'config.yaml')
+_SOURCE_SCHEMA_PATH = os.path.join(_SOURCE_DIR, 'config_schema.yaml')
+_INSTALLED_DATA_DIR = os.path.join(sys.prefix, 'wiska-data')
+_USER_CONFIG_PATH = (_SOURCE_CONFIG_PATH if os.path.isfile(_SOURCE_SCHEMA_PATH)
+                     else os.path.join(os.path.expanduser('~'), '.wiska',
+                                       'config.yaml'))
 
 class ConfigManager:
     _instance = None
@@ -72,8 +82,10 @@ class ConfigManager:
     def load_config_schema(schema_path=None):
         """Load the configuration schema from a YAML file."""
         if schema_path is None:
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-            schema_path = os.path.join(base_dir, 'config_schema.yaml')
+            installed_schema = os.path.join(_INSTALLED_DATA_DIR, 'config_schema.yaml')
+            schema_path = (_SOURCE_SCHEMA_PATH
+                           if os.path.isfile(_SOURCE_SCHEMA_PATH)
+                           else installed_schema)
 
         with open(schema_path, 'r') as file:
             schema = yaml.safe_load(file)
@@ -94,7 +106,7 @@ class ConfigManager:
             config[category] = extract_value(settings)
         return config
 
-    def load_user_config(self, config_path=os.path.join('src', 'config.yaml')):
+    def load_user_config(self, config_path=None):
         """Load user configuration and merge with default config.
 
         Merge strategy: schema defaults are loaded first, then the user's
@@ -109,6 +121,9 @@ class ConfigManager:
         This is how modes, new options, and schema changes propagate
         across all machines after git pull + restart.
         """
+        if config_path is None:
+            config_path = _USER_CONFIG_PATH
+
         def deep_update(source, overrides):
             for key, value in overrides.items():
                 if isinstance(value, dict) and key in source and isinstance(source[key], dict):
@@ -129,13 +144,33 @@ class ConfigManager:
             except yaml.YAMLError:
                 print("Error in configuration file. Using default configuration.")
 
+        # Removed providers must fail closed on upgrade. In particular, the
+        # legacy tool-capable Codex provider is outside Wiska's text-only
+        # boundary. Persist the safe migration so
+        # Settings never reopens with an invalid, invisible dropdown value.
+        provider_migrated = False
+        ai_config = self.config.get('ai_processing', {})
+        provider_meta = (self.schema.get('ai_processing', {})
+                         .get('provider', {}))
+        valid_providers = set(provider_meta.get('options', []))
+        configured_provider = ai_config.get('provider')
+        provider_is_valid = (
+            isinstance(configured_provider, str)
+            and configured_provider in valid_providers
+        )
+        if valid_providers and not provider_is_valid:
+            ai_config['provider'] = provider_meta.get('value', 'local')
+            ai_config['enabled'] = False
+            provider_migrated = True
+
         # Auto-save if schema introduced new keys that the user config
         # didn't have — keeps config.yaml current across git pulls.
         if config_path and os.path.isfile(config_path):
             try:
                 with open(config_path, 'r', encoding='utf-8') as file:
                     user_raw = yaml.safe_load(file) or {}
-                if self._has_new_keys(defaults_snapshot, user_raw):
+                if (provider_migrated
+                        or self._has_new_keys(defaults_snapshot, user_raw)):
                     self.__class__.save_config(config_path)
             except Exception:
                 pass
@@ -152,10 +187,15 @@ class ConfigManager:
         return False
 
     @classmethod
-    def save_config(cls, config_path=os.path.join('src', 'config.yaml')):
+    def save_config(cls, config_path=None):
         """Save the current configuration to a YAML file."""
         if cls._instance is None:
             raise RuntimeError("ConfigManager not initialized")
+        if config_path is None:
+            config_path = _USER_CONFIG_PATH
+        parent = os.path.dirname(os.path.abspath(config_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(config_path, 'w', encoding='utf-8') as file:
             yaml.dump(cls._instance.config, file, default_flow_style=False, allow_unicode=True)
 
@@ -172,8 +212,12 @@ class ConfigManager:
     @classmethod
     def config_file_exists(cls):
         """Check if a valid config file exists."""
-        config_path = os.path.join('src', 'config.yaml')
-        return os.path.isfile(config_path)
+        return os.path.isfile(_USER_CONFIG_PATH)
+
+    @classmethod
+    def config_path(cls):
+        """Absolute source-checkout or per-user installed config path."""
+        return _USER_CONFIG_PATH
 
     @classmethod
     def console_print(cls, message):

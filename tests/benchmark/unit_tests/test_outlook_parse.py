@@ -1,7 +1,7 @@
 """Unit tests for Outlook reply-draft body parser.
 
 These tests don't require Outlook to be running — they exercise the pure
-parsing function directly against realistic quoted-email bodies.
+parsing function directly against representative quoted-email bodies.
 
 Run: python tests/benchmark/unit_tests/test_outlook_parse.py
 """
@@ -19,7 +19,7 @@ def test_parses_standard_outlook_reply():
     body = """My reply here.
 
 -----Original Message-----
-From: Nils Anden <nils.anden@example.edu>
+From: Nilo Arden <nilo.arden@example.edu>
 Sent: Monday, April 14, 2026 10:30 AM
 To: Taylor Quinn <taylor.quinn@example.edu>
 Subject: Nils Project Meeting
@@ -27,52 +27,52 @@ Subject: Nils Project Meeting
 Hi Taylor, can we meet next week?
 """
     name, addr = parse_original_sender_from_body(body)
-    assert name == "Nils Anden", f"got name={name!r}"
-    assert addr == "nils.anden@example.edu", f"got addr={addr!r}"
+    assert name == "Nilo Arden", f"got name={name!r}"
+    assert addr == "nilo.arden@example.edu", f"got addr={addr!r}"
 
 
 def test_parses_mailto_brackets():
     body = """Reply text.
 
-From: Annika Bergfors [mailto:annika.bergfors@example.edu]
+From: Sanna Belfor [mailto:sanna.belfor@example.edu]
 Sent: Saturday
 To: me
 Subject: RE: something
 """
     name, addr = parse_original_sender_from_body(body)
-    assert name == "Annika Bergfors", f"got name={name!r}"
-    assert addr == "annika.bergfors@example.edu", f"got addr={addr!r}"
+    assert name == "Sanna Belfor", f"got name={name!r}"
+    assert addr == "sanna.belfor@example.edu", f"got addr={addr!r}"
 
 
 def test_parses_swedish_header():
     body = """Svar
 
-Från: Stellan Ek <stellan.ek@example.edu>
+Från: Stellan Vale <stellan.vale@example.edu>
 Skickat: måndag
 Till: Taylor
 Ämne: Financial calculation
 """
     name, addr = parse_original_sender_from_body(body)
-    assert name == "Stellan Ek", f"got name={name!r}"
-    assert addr == "stellan.ek@example.edu", f"got addr={addr!r}"
+    assert name == "Stellan Vale", f"got name={name!r}"
+    assert addr == "stellan.vale@example.edu", f"got addr={addr!r}"
 
 
 def test_parses_quoted_name_with_comma():
-    body = """\n\nFrom: "Lund, Toby" <toby.lund@example.edu>\nSubject: test"""
+    body = """\n\nFrom: "Quill, Toby" <toby.quill@example.edu>\nSubject: test"""
     name, addr = parse_original_sender_from_body(body)
-    assert "Lund" in name, f"got name={name!r}"
-    assert addr == "toby.lund@example.edu", f"got addr={addr!r}"
+    assert "Quill" in name, f"got name={name!r}"
+    assert addr == "toby.quill@example.edu", f"got addr={addr!r}"
 
 
 def test_handles_name_only_no_email():
     # Some plain-text quoting doesn't include the angle-bracket email
     body = """Reply.
 
-From: Annika Bergfors
+From: Sanna Belfor
 Some body...
 """
     name, addr = parse_original_sender_from_body(body)
-    assert name == "Annika Bergfors", f"got name={name!r}"
+    assert name == "Sanna Belfor", f"got name={name!r}"
     assert addr == ""
 
 

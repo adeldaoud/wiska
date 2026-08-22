@@ -1,7 +1,7 @@
 import logging, os
 from .base import DiarizationBackend, SpeakerSegment
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 class PyannoteDiarizationBackend(DiarizationBackend):
     def __init__(self):
@@ -36,7 +36,8 @@ class PyannoteDiarizationBackend(DiarizationBackend):
         kwargs = {}
         if min_speakers is not None: kwargs["min_speakers"] = min_speakers
         if max_speakers is not None: kwargs["max_speakers"] = max_speakers
-        logger.info(f"Running diarization on {audio_path}...")
+        logger.info("Running diarization...")
+        logger.debug("Diarization input path: %s", audio_path)
         diarization = self.pipeline(audio_path, **kwargs)
         segments = []
         speaker_map = {}

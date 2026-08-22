@@ -5,7 +5,7 @@ import numpy as np
 
 from .base import TranscriptionBackend, TranscriptionResult, TranscriptionSegment
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 
 def _find_best_gpu() -> int:

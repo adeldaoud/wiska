@@ -10,12 +10,21 @@ from PyQt5.QtCore import QThread, QMutex, pyqtSignal
 from formatting.processor import FormattingProcessor
 from utils import ConfigManager
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 
-# Smart Edit feature flag — paused while #75 is open. Flip to True to
-# re-enable once a separate claude_cli session for editor mode is wired up.
-_SMART_EDIT_ENABLED = False
+def smart_edit_available() -> bool:
+    """#75: Smart Edit is live on providers with a per-call instruction path.
+
+    Local Gemma takes a per-call system prompt. claude_cli stays paused — its
+    system prompt is fixed at subprocess spawn and cannot be overridden per
+    call.
+    """
+    try:
+        ai = ConfigManager.get_config_section('ai_processing') or {}
+        return bool(ai.get('enabled')) and ai.get('provider') == 'local'
+    except Exception:
+        return False
 
 
 # Integrity-check thresholds. Tuned for 16 kHz mono int16 WAV (~32 KB/sec)
@@ -78,11 +87,91 @@ def _collect_capture_integrity_issues(audio_path, process_name, email_meta) -> l
     return issues
 
 
+# Rounds 5-7 QA progressively killed every string-pattern approach to
+# refusal detection (token sets, phrase lists, first-person grammar):
+# rephrasings — passives ("cannot be emailed"), hedges ("I don't think
+# I can"), or a DIFFERENT refusal than one the raw happened to contain —
+# always evade enumeration. The categorical invariant that survives:
+# LEGITIMATE CLEANUP NEVER ADDS NEGATION. It removes fillers, punctuates,
+# converts numbers, and fixes names; it has no license to introduce
+# not/cannot/refuse/sorry that the speaker did not say. So the screen
+# counts negation/refusal markers PER TOKEN: any marker occurring more
+# often in the output than in the raw dictation is an added negation and
+# rejects. Contractions normalize first ("can't" -> "cant"), so a raw
+# "cant" echoed as "can't" stays balanced, while a raw "i cant attend"
+# never licenses an output "I refuse" (different marker, count 1 > 0).
+# Markers are counted by equivalence class, not spelling:
+# the negated-auxiliary family is a closed grammatical class recognized
+# mechanically ("mustnt"/"havent" need no enumeration), and everything
+# in it canonicalizes to one "not" key — so legitimate spelling
+# exchanges inside the class ("cannot" -> "can't", "do not" -> "don't")
+# stay balanced, while crossing INTO a class the raw never used
+# (refuse-, sorry-, or any negation at all) still rejects.
+_CTX_NEGAUX_RE = re.compile(
+    r"^(?:ca|can|could|should|would|must|might|may|sha|shall|wo|will|"
+    r"do|does|did|is|was|were|are|ai|has|have|had|need|ought|dare)nt$")
+_CTX_NEG_WORDS = frozenset(
+    "not cannot never unable aldrig inte icke ej".split())
+_CTX_REFUSE_WORDS = frozenset(
+    "refuse refuses refused refusing decline declines declined".split())
+_CTX_SORRY_WORDS = frozenset(
+    "sorry apologize apologise apologies tyvärr beklagar".split())
+# Privative lexemes — negation encoded in the word itself ("I lack the
+# ability to..."). A cleanup has no license to introduce
+# these either; a user who says them has them in the raw.
+_CTX_PRIVATIVE_WORDS = frozenset(
+    "lack lacks lacking incapable impossible unavailable forbidden "
+    "prohibited prevented barred powerless "
+    "saknar omöjligt förbjudet oförmögen".split())
+
+# Refusal shapes that carry no marker token: assistant self-reference
+# and capability-scope phrases.
+_CTX_ASSISTANT_SPEAK_RE = re.compile(
+    r"\bas\s+an\s+ai\b"
+    r"|\b(?:beyond|outside)\s+(?:my|our)\s+\w*"
+    r"(?:abilit|capabilit|scope|power|remit)")
+
+
+def _normalize_for_refusal_check(s: str) -> str:
+    s = s.casefold().replace("’", "").replace("'", "")
+    return " ".join(re.findall(r"\w+", s))
+
+
+def _neg_class(token: str) -> str | None:
+    if token in _CTX_NEG_WORDS or _CTX_NEGAUX_RE.match(token):
+        return "not"
+    if token in _CTX_REFUSE_WORDS:
+        return "refuse"
+    if token in _CTX_SORRY_WORDS:
+        return "sorry"
+    if token in _CTX_PRIVATIVE_WORDS:
+        return "privative"
+    return None
+
+
+def _added_negation(norm_raw: str, norm_out: str,
+                    exclude: set | None = None) -> bool:
+    """exclude: context-NAME tokens — a name is a label, not an assertion
+    ("Mission Impossible" must not count as refusal language; regression
+    QA false positive). Excluded from marker counting on both sides."""
+    from collections import Counter
+    exclude = exclude or set()
+    raw_counts = Counter(c for c in (
+        _neg_class(t) for t in norm_raw.split() if t not in exclude) if c)
+    out_counts = Counter(c for c in (
+        _neg_class(t) for t in norm_out.split() if t not in exclude) if c)
+    if any(out_counts[c] > raw_counts[c] for c in out_counts):
+        return True
+    return bool(_CTX_ASSISTANT_SPEAK_RE.search(norm_out)
+                and not _CTX_ASSISTANT_SPEAK_RE.search(norm_raw))
+
+
 def _validate_cleanup(raw_text: str, cleanup_text: str,
                       expected_lang: str | None,
                       proper_nouns: list[str] | None,
                       max_length_growth_ratio: float = 1.30,
                       t_cleanup_ms: float | None = None,
+                      context_names: list | None = None,
                       ) -> tuple[str, bool, str]:
     """Validate Gemma's cleanup output before accepting it.
 
@@ -115,10 +204,8 @@ def _validate_cleanup(raw_text: str, cleanup_text: str,
     # internally (claude CLI not found, local model unloaded, session crashed)
     # it returns the input text unchanged. The other validator checks can't
     # catch this because identical-to-input passes all of them. The tell is
-    # timing — real cleanup never returns this fast (Haiku TTFT alone is
-    # ~500ms; local Gemma ~200ms+). Sub-50ms with byte-identical output is
-    # almost certainly a silent failure. Caused 11 days of broken laptop
-    # cleanup before we noticed.
+    # timing. A sub-50ms byte-identical response indicates that the request
+    # likely did not traverse a cleanup model and should fail closed.
     if (t_cleanup_ms is not None
             and t_cleanup_ms < 50
             and cleanup_clean == raw_clean
@@ -152,17 +239,59 @@ def _validate_cleanup(raw_text: str, cleanup_text: str,
     # tokens with the input, the model probably refused, hallucinated, or
     # went off-topic. Real cleanup keeps every word; we only need ~30% token
     # overlap for any legitimate filler-removal pass to clear the bar.
-    # Discovered 2026-05-18 when Haiku started responding to dictations
-    # phrased as instructions ('Can you...', 'I want us to...') with a
+    # A cleanup model may respond to dictations phrased as instructions
+    # ('Can you...', 'I want us to...') with a
     # role-refusal ("Not a dictation cleaning task. I clean speech-to-text
     # only.") that passed every other validator check. \w is Unicode-aware,
     # so Swedish (å/ä/ö) and Arabic tokens are handled the same as English.
     raw_tokens = {t for t in re.findall(r"\w+", raw_clean.casefold()) if len(t) >= 2}
-    if len(raw_tokens) >= 4:
-        cleanup_tokens = {t for t in re.findall(r"\w+", cleanup_clean.casefold()) if len(t) >= 2}
-        overlap_ratio = len(raw_tokens & cleanup_tokens) / len(raw_tokens)
+    cleanup_tokens = {t for t in re.findall(r"\w+", cleanup_clean.casefold()) if len(t) >= 2}
+    # #100: context-name corrections legitimately REPLACE raw tokens
+    # ("sana" -> "sanna"), which would eat into the overlap ratio on
+    # name-heavy dictations. Neutralization is EARNED, not assumed
+    # Only context tokens actually present in the output
+    # neutralize their fuzzy-near raw counterparts. A refusal that uses
+    # no context names therefore faces the full, un-shrunk raw set.
+    ctx_tokens = set()
+    if context_names:
+        for name in context_names:
+            ctx_tokens.update(t for t in re.findall(r"\w+", str(name).casefold())
+                              if len(t) >= 2)
+    ctx_in_output = ctx_tokens & cleanup_tokens
+    if ctx_in_output:
+        from rapidfuzz import fuzz as _fuzz
+        raw_tokens_for_drift = {
+            t for t in raw_tokens
+            if not any(_fuzz.ratio(t, c, score_cutoff=82) for c in ctx_in_output)
+        }
+    else:
+        raw_tokens_for_drift = raw_tokens
+    if ctx_in_output:
+        # A name-bearing refusal ("I can't email Sanna Belfor the draft.")
+        # can echo enough content to clear the
+        # overlap bar. Refusals are first-person PHRASES ("i cant",
+        # "cannot comply") that legitimate cleanup never introduces —
+        # reject when such a phrase appears in the output but NOT in the
+        # raw dictation, at any residual size. Apostrophe-normalized so
+        # won't/can't/curly-quote variants all match, and so cleanup
+        # legitimately ADDING an apostrophe ("cant" -> "can't") never
+        # trips the screen on its own.
+        norm_out = _normalize_for_refusal_check(cleanup_clean)
+        norm_raw = _normalize_for_refusal_check(raw_clean)
+        if _added_negation(norm_raw, norm_out, exclude=ctx_tokens):
+            return raw_text, False, "rejected_context_screened_addition"
+    if len(raw_tokens_for_drift) >= 4:
+        overlap_ratio = len(raw_tokens_for_drift & (cleanup_tokens - ctx_in_output)) \
+            / len(raw_tokens_for_drift)
         if overlap_ratio < 0.30:
             return raw_text, False, "rejected_content_drift"
+    elif ctx_in_output:
+        # Below the drift floor the screen is stricter: no added content
+        # word at all except digit conversions.
+        added = {t for t in cleanup_tokens - ctx_tokens - raw_tokens
+                 if not t.isdigit()}
+        if added:
+            return raw_text, False, "rejected_context_screened_addition"
 
     # Proper-noun preservation — anything that was in the input AND was a
     # known context proper noun should still be in the output (case-insensitive
@@ -181,6 +310,35 @@ def _validate_cleanup(raw_text: str, cleanup_text: str,
 _CTX_LAST_TIMED_OUT = False  # #80: sticky until a detection completes again
 
 
+_CLEANUP_HEALTH = {"success_seen": False, "fail_streak": 0, "warned": False}
+
+
+def _cleanup_health_event(reason: str, accepted: bool) -> str | None:
+    """Session-scoped health events for the cleanup pipeline (#96).
+
+    The #66 detector catches silent provider failures internally; this makes
+    the health USER-VISIBLE so an enabled-but-broken cleanup can never hide:
+    - 'verified' on the FIRST accepted cleanup of the session (positive proof
+      the model actually ran, shown once);
+    - 'failing' when two consecutive suspected silent failures accumulate
+      (warned once per session, no balloon spam);
+    - None otherwise.
+    """
+    st = _CLEANUP_HEALTH
+    if accepted:
+        st["fail_streak"] = 0
+        if not st["success_seen"]:
+            st["success_seen"] = True
+            return "verified"
+        return None
+    if reason == "rejected_silent_failure_suspected":
+        st["fail_streak"] += 1
+        if st["fail_streak"] >= 2 and not st["warned"]:
+            st["warned"] = True
+            return "failing"
+    return None
+
+
 def _resolve_context_future(future, timeout: float = 2.0):
     """Resolve the background context-detection future (#80).
 
@@ -191,7 +349,7 @@ def _resolve_context_future(future, timeout: float = 2.0):
 
     After one timeout, later resolves only adopt ALREADY-completed futures
     (zero wait) until a detection succeeds again — a persistently busy
-    Outlook must not keep adding per-paste latency (design review).
+    Outlook must not keep adding per-paste latency.
     """
     global _CTX_LAST_TIMED_OUT
     if future is None:
@@ -211,6 +369,207 @@ def _resolve_context_future(future, timeout: float = 2.0):
         return None
 
 
+def _context_for_corpus(context_result, proper_nouns) -> tuple[str, list]:
+    """Keep new #104 capture data ephemeral (#104 / #88).
+
+    The corpus historically persisted focused/Outlook context text. Expanding
+    capture to a whole Chrome/Slack/Word window must not silently expand that
+    privacy surface. Structured Outlook recipients likewise feed cleanup only,
+    not the corpus noun list. Cleanup still receives the full in-memory text and
+    names; the disk payload remains compatible with the pre-#104 capture path.
+    """
+    if context_result is None:
+        return "", []
+    source = getattr(context_result, 'capture_source', '') or ''
+    # #88 safety regression: contexts/ is documented as EMAIL-BODY
+    # snapshots — so only pure Outlook COM captures may persist. focused
+    # control text, window walks, and outlook_com+<fallback> hybrids are
+    # runtime-only, exactly like #104's window text.
+    if source != 'outlook_com':
+        return "", []
+    text = getattr(context_result, 'nearby_text', '') or ''
+    corpus_nouns = getattr(context_result, 'corpus_proper_nouns', None)
+    if corpus_nouns is None:
+        corpus_nouns = proper_nouns
+    return text, list(corpus_nouns or [])
+
+
+# ---------------------------------------------------------------------------
+# Name harness plumbing (#117)
+#
+# REQUEST SCOPING. A synthetic terminal request with no extracted proper nouns
+# must not inherit "Mova Zevri" from a previous message. The legacy
+# relevant_context_names() path appended a module-level `_CONTACT_NAMES` roster
+# to its candidate pool, so any dictation
+# whose words fuzzy-match a contact-name part summons that contact — the
+# spoken "Zevrin" matches the contact part "Zevri" at 89%, in every window,
+# in any window. The harness closes that channel structurally: the cleanup payload
+# is now built ONLY from candidates computed for this dictation out of this
+# dictation's captured entities, and the contact roster is demoted to
+# lowercase PROTECTION tokens, which can never become substitution targets.
+# ---------------------------------------------------------------------------
+def _custom_dictionary_terms() -> list:
+    """The user's hand-curated terms (#117 D1). Empty when none is loaded."""
+    try:
+        import custom_dictionary as cd
+        return cd.terms()
+    except Exception as e:
+        logger.debug("custom dictionary unavailable (non-fatal): %s", e)
+        return []
+
+
+def _harness_known_tokens() -> set:
+    """Tokens the harness must treat as already correct (never a source).
+
+    Outlook contact tokens + learned protected words + custom-dictionary
+    terms + the user's `excluded_words`. All casefolded, which is exactly
+    why they can protect a name without ever becoming a substitution target
+    (name_harness._build_targets requires a capitalized verbatim form; the
+    curated terms reach ALIGN as targets through their own channel, with
+    their verbatim spelling intact).
+    """
+    tokens: set = set()
+    try:
+        import vocabulary_matcher as vm
+        tokens |= {str(t).casefold() for t in vm._CONTACT_TOKENS}
+        tokens |= {str(t).casefold() for t in vm._LEARNED_PROTECTED}
+        tokens |= {str(t).casefold() for t in vm._load_user_excluded_words()}
+    except Exception as e:
+        logger.debug("harness known tokens unavailable (non-fatal): %s", e)
+    try:
+        import custom_dictionary as cd
+        tokens |= {str(t).casefold() for t in cd.keys()}
+    except Exception as e:
+        logger.debug("custom dictionary tokens unavailable (non-fatal): %s", e)
+    return tokens
+
+
+def _harness_candidates(text: str, context_entities=None, settings=None,
+                        participant_entities=None,
+                        participant_entities_to=None,
+                        participant_entities_cc=None) -> list:
+    """ALIGN for ONE dictation. Values only — no module or instance state."""
+    if not text:
+        return []
+    try:
+        from name_harness import generate_candidates, harness_settings
+        cfg = settings or harness_settings()
+        return generate_candidates(
+            text,
+            context_entities=list(context_entities or []),
+            known_tokens=_harness_known_tokens(),
+            max_candidates=cfg.max_candidates,
+            similarity_threshold=cfg.similarity_threshold,
+            deterministic_threshold=cfg.deterministic_threshold,
+            custom_terms=_custom_dictionary_terms(),
+            participant_entities=list(participant_entities or []),
+            participant_entities_to=list(participant_entities_to or []),
+            participant_entities_cc=list(participant_entities_cc or []),
+        )
+    except Exception as e:
+        logger.debug("name harness ALIGN failed (non-fatal): %s", e)
+        return []
+
+
+def _harness_preclean(text: str, context_entities=None, settings=None,
+                      participant_entities=None,
+                      participant_entities_to=None,
+                      participant_entities_cc=None,
+                      deterministic_enabled: bool = True) -> tuple:
+    """ALIGN once, apply FORCE at exact spans, otherwise expose OFFERs.
+
+    Cleanup never receives FORCE authority. If FORCE applies, the caller
+    bypasses cleanup and no candidate continues downstream. If it does not,
+    the original positions remain valid and only OFFER candidates continue.
+    Any FORCE candidate that could not be applied is dropped rather than
+    relocated later.
+    """
+    aligned = _harness_candidates(
+        text, context_entities, settings,
+        participant_entities=participant_entities,
+        participant_entities_to=participant_entities_to,
+        participant_entities_cc=participant_entities_cc)
+    applied: list = []
+    if deterministic_enabled and aligned:
+        try:
+            from name_harness import apply_candidates
+            text, applied = apply_candidates(
+                text, aligned, min_score=0, force_only=True)
+        except Exception as e:
+            logger.debug("name harness FORCE failed (non-fatal): %s", e)
+    if applied:
+        return text, aligned, applied, []
+    offers = [candidate for candidate in aligned
+              if not candidate.is_force]
+    return text, aligned, applied, offers
+
+
+def _clean_name_list(values) -> list[str]:
+    """Preserve input order while dropping empty/duplicate entries.
+
+    Order matters: `name_harness._recipient_targets` caps how many recipient
+    names enter the target pool, and the To: line's own order is the closest
+    thing to a priority the capture gives us.
+    """
+    out: list[str] = []
+    seen = set()
+    for value in values or []:
+        name = str(value or "").strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(name)
+    return out
+
+
+def _will_call_cleanup(ai_config: dict, text: str, skip: bool,
+                       deterministic_name_fixes=None) -> bool:
+    """Whether this dictation may enter the stochastic cleanup layer.
+
+    A pre-cleanup FORCE edit carries exact-occurrence authority. No output
+    validator can prove that a rewrite did not delete that occurrence and
+    insert the same spelling elsewhere. The same is true of explicit custom
+    aliases applied by the earlier vocabulary stage. Dictations containing
+    deterministic name fixes therefore bypass cleanup completely.
+    """
+    return (bool(ai_config.get('enabled')) and bool(text) and not skip
+            and not bool(deterministic_name_fixes))
+
+
+def _correct_context_names(text: str, context_entities=None) -> tuple[str, list]:
+    """Run the deterministic vocabulary stage for every non-empty dictation.
+
+    The user's explicit custom aliases are global and always available; they
+    must not silently depend on whether this particular window happened to
+    yield an ambient proper noun.
+    """
+    if not text:
+        return text, []
+    try:
+        from vocabulary_matcher import correct_proper_nouns
+        return correct_proper_nouns(text, list(context_entities or []))
+    except Exception as e:
+        logger.debug("context vocabulary correction failed (non-fatal): %s", e)
+        return text, []
+
+
+def _harness_verify(raw_text: str, cleaned_text: str, candidates,
+                    context_entities=None) -> tuple:
+    """VERIFY for ONE dictation. Never raises — on any failure the model's
+    output passes through unchanged, exactly as before the harness."""
+    try:
+        from name_harness import normalize_known_tokens, verify_output
+        protected = _harness_known_tokens() | normalize_known_tokens(context_entities)
+        return verify_output(raw_text, cleaned_text, candidates, protected)
+    except Exception as e:
+        logger.debug("name harness VERIFY failed (non-fatal): %s", e)
+        return cleaned_text, {"reverted": [], "backfilled": [],
+                              "approved_applied": []}
+
+
 class ResultThread(QThread):
     """Record -> transcribe -> optionally AI-process -> paste.
 
@@ -224,6 +583,7 @@ class ResultThread(QThread):
     partialResultSignal = pyqtSignal(str)
     audioQualitySignal = pyqtSignal(str, float)  # (quality_label, rms_dbfs) — for tray notification
     captureIssueSignal = pyqtSignal(str)          # (issue_tags_csv) — tray balloon on capture problems
+    cleanupHealthSignal = pyqtSignal(str, str)    # (#96: 'verified'|'failing', detail) — cleanup proof balloons
 
     def __init__(self, transcription_backend=None, audio_capture=None, mode=None,
                  edit_mode=False, selected_text='', context_vocabulary='',
@@ -302,7 +662,7 @@ class ResultThread(QThread):
     def _should_skip_cleanup(text: str, mode_name: str = "dictation") -> bool:
         """Return True if the text is likely clean enough to skip the LLM call.
 
-        Controlled by config ai_processing.always_clean (default: true).
+        Controlled by config ai_processing.always_clean (default: false).
         When true, every non-empty dictation runs through the LLM — best
         for machines where AI processing is fast (~1-2s).
 
@@ -338,6 +698,26 @@ class ResultThread(QThread):
         if ends_well:
             return True  # well-punctuated, no fillers — skip
         return False  # no punctuation — might need cleanup
+
+    def _contraction_policy(self, text: str, mode_name: str) -> str:
+        """Resolve ai_processing.contraction_style for THIS dictation (#4/#77).
+
+        Returns 'expand' or 'as_spoken'. Any failure resolves to 'as_spoken':
+        the setting may add words to the output, so an unreadable config must
+        never be the reason it does.
+        """
+        try:
+            from contraction_style import AS_SPOKEN, resolve_policy
+            ctx = getattr(self, 'context_result', None)
+            return resolve_policy(
+                ConfigManager.get_config_value('ai_processing',
+                                               'contraction_style'),
+                mode=mode_name,
+                detected_style=getattr(ctx, 'style', 'neutral') if ctx else 'neutral',
+                is_english=self._is_english(text))
+        except Exception as e:
+            logger.debug("contraction style resolution failed (non-fatal): %s", e)
+            return "as_spoken"
 
     def _get_ai_prompt(self) -> str:
         if self.mode and self.mode.ai_prompt:
@@ -410,54 +790,149 @@ class ResultThread(QThread):
 
             whisper_time = time.time() - start_time
             safe_text = text.encode('ascii', errors='replace').decode('ascii')
-            logger.debug('Parakeet raw (%0.2fs, %d chars): %s', whisper_time, len(text), safe_text[:300])
+            logger.info('Parakeet raw (%0.2fs, %d chars)', whisper_time, len(text))
+            logger.debug('Parakeet raw text: %s', safe_text[:300])
 
             # Fuzzy proper noun correction from context (<1ms)
             fuzzy_before = text
             fuzzy_corrections_log = []
             t_fuzzy_start = time.perf_counter()
-            if self.context_proper_nouns and text:
-                from vocabulary_matcher import correct_proper_nouns
-                text, fuzzy_corrections_log = correct_proper_nouns(text, self.context_proper_nouns)
+            if text:
+                text, fuzzy_corrections_log = _correct_context_names(
+                    text, self.context_proper_nouns)
             t_fuzzy_ms = (time.perf_counter() - t_fuzzy_start) * 1000
             fuzzy_corrected_text = text  # preserve for corpus
             self._last_fuzzy_corrections = fuzzy_corrections_log  # for sidecar
 
             # Smart Edit mode: the transcribed text is an INSTRUCTION, not content.
-            # PAUSED (#75): claude_cli moved to spawn-time --system-prompt for the
-            # cleanup pipeline, which means per-call system-prompt overrides are
-            # no longer threaded through. Until #75 is resolved (separate session
-            # for editor-mode), Smart Edit calls are a no-op so they don't paste
+            # #75: live on local; still paused on claude_cli (spawn-time system prompt cannot be
+            # overridden per call). When unavailable, no-op so we never paste
             # the spoken instruction over the user's selection.
-            if self.edit_mode and self.selected_text and not _SMART_EDIT_ENABLED:
+            #
+            # Defense-in-depth for the #75 safety regression (main.py aborts first):
+            # edit_mode with an EMPTY selection must never fall through to
+            # the dictation branch — that would paste the instruction.
+            if self.edit_mode and not self.selected_text:
                 ConfigManager.console_print(
-                    'Smart Edit is paused (see issue #75). Selection left unchanged.'
+                    'Smart Edit: no text captured — nothing pasted.'
+                )
+                self.statusSignal.emit('idle')
+                self.resultSignal.emit('')
+                return
+            if self.edit_mode and self.selected_text and not smart_edit_available():
+                ConfigManager.console_print(
+                    'Smart Edit needs Smart Cleanup enabled with the local '
+                    'provider. Selection left unchanged.'
                 )
                 self.statusSignal.emit('idle')
                 self.resultSignal.emit('')
                 return
             if self.edit_mode and self.selected_text:
                 self.statusSignal.emit('processing')
-                ConfigManager.console_print(f'Smart Edit: instruction="{text}", selected={len(self.selected_text)} chars')
+                ConfigManager.console_print(
+                    f'Smart Edit: instruction={len(text)} chars, '
+                    f'selected={len(self.selected_text)} chars')
                 text = self._smart_edit(self.selected_text, text)
             else:
                 ai_config = ConfigManager.get_config_section('ai_processing') or {}
                 mode_name = self.mode.name if self.mode and hasattr(self.mode, 'name') else "dictation"
                 skip = self._should_skip_cleanup(text, mode_name) if text else True
                 if skip and text:
-                    safe = text[:60].encode('ascii', errors='replace').decode('ascii')
-                    logger.debug("Smart Cleanup skipped (mode=%s, %d chars): %s", mode_name, len(text), safe)
-                if ai_config.get('enabled') and text and not skip:
+                    logger.info("Smart Cleanup skipped (mode=%s, %d chars)",
+                                mode_name, len(text))
+
+                # ---- Contraction style (#4/#77) ----------------------
+                # Resolved once, from THIS dictation's text (language gate),
+                # mode (code mode is never touched) and the context agent's
+                # style verdict. Rides the payload for the model AND runs
+                # deterministically at the end of this branch, so the no-AI
+                # path and a timed-out call get the same output shape.
+                contraction_policy = (self._contraction_policy(text, mode_name)
+                                      if text else 'as_spoken')
+
+                # ---- ALIGN (#117) ------------------------------------
+                # Computed here, from THIS dictation's text and THIS
+                # dictation's captured entities, and carried onward as a
+                # plain value. See the module header for why that is the
+                # fix for the #116 cross-window name carryover.
+                from name_harness import harness_settings
+                harness_cfg = harness_settings()
+                ctx = getattr(self, 'context_result', None)
+                participants = (getattr(ctx, 'email_recipient_names', None)
+                                if ctx is not None else None)
+                participant_tos = (getattr(ctx, 'email_recipient_names_to', None)
+                                   if ctx is not None else None)
+                participant_ccs = (getattr(ctx, 'email_recipient_names_cc', None)
+                                   if ctx is not None else None)
+                # Phase B (#117): the role split. context_agent populates both
+                # lists ONLY when the press-time Outlook Inspector was still
+                # verified, so reaching here already means recipient-tier
+                # authority. To: earns the relaxed ALIGN admission; Cc: earns
+                # source protection only.
+                participant_tos = _clean_name_list(participant_tos)
+                participant_ccs = _clean_name_list(participant_ccs)
+                verify_names = (list(self.context_proper_nouns or [])
+                                + list(participants or [])
+                                + participant_tos + participant_ccs)
+                deterministic_enabled = ConfigManager.get_config_value(
+                    'formatting_options', 'context_name_fixes')
+                deterministic_enabled = deterministic_enabled is None \
+                    or bool(deterministic_enabled)
+                text, aligned_candidates, harness_applied, \
+                    harness_candidates = _harness_preclean(
+                        text, self.context_proper_nouns, harness_cfg,
+                        participant_entities=participants,
+                        participant_entities_to=participant_tos,
+                        participant_entities_cc=participant_ccs,
+                        deterministic_enabled=deterministic_enabled)
+                self._last_harness_candidates = [c.as_log()
+                                                 for c in aligned_candidates]
+                if aligned_candidates:
+                    logger.info("Name harness (#117): %d candidate(s)",
+                                len(aligned_candidates))
+                    logger.debug(
+                        "Name harness candidate detail: %s",
+                        "; ".join(f"'{c.source}' -> '{c.target}' "
+                                  f"({c.score}, {c.via}, {c.kind})"
+                                  for c in aligned_candidates)[:240])
+                for source, target, score, _kind in harness_applied:
+                    logger.debug(
+                        "Context name pre-cleanup fix: '%s' -> '%s' (%d%%)",
+                        source, target, score)
+                if harness_applied:
+                    logger.info("Context name pre-cleanup: %d fix(es)",
+                                len(harness_applied))
+                if harness_applied:
+                    self._last_fuzzy_corrections = (
+                        list(getattr(self, '_last_fuzzy_corrections', []))
+                        + [entry[:3] for entry in harness_applied])
+                    fuzzy_corrected_text = text
+                applied_targets = [entry[1] for entry in harness_applied]
+                validator_names = verify_names + applied_targets
+                self._last_harness_report = {
+                    "reverted": [], "backfilled": [],
+                    "approved_applied": []}
+
+                deterministic_name_fixes = (
+                    list(fuzzy_corrections_log) + list(harness_applied))
+                will_call_model = _will_call_cleanup(
+                    ai_config, text, skip, deterministic_name_fixes)
+                if (deterministic_name_fixes and ai_config.get('enabled')
+                        and not skip):
+                    logger.info(
+                        "Smart Cleanup bypassed: deterministic name fix "
+                        "must remain occurrence-scoped")
+
+                if will_call_model:
                     self.statusSignal.emit('processing')
                     is_en = self._is_english(text)
                     lang = 'English' if is_en else 'Swedish'
                     expected_lang_code = 'en' if is_en else 'sv'
-                    safe = text.encode('ascii', errors='replace').decode('ascii')
-                    logger.debug('Lang=%s | Before Gemma: %s', lang, safe[:80])
+                    logger.info('Lang=%s | Before cleanup: %d chars', lang, len(text))
 
                     # Build context-aware prompt with language lock + vocabulary + style
                     extra = f"\n\nIMPORTANT: This text is in {lang}. Your output MUST be in {lang}."
-                    # #74 TEMP TEST 2026-04-28: vocabulary disabled to measure prompt-bloat impact.
+                    # #74: vocabulary is disabled here to avoid prompt bloat.
                     # Fuzzy already runs proper-noun correction before this point.
                     # if self.context_vocabulary:
                     #     extra += f"\nCorrect spellings from context: {self.context_vocabulary}. Fix any misspellings of these names/terms."
@@ -470,9 +945,29 @@ class ResultThread(QThread):
                         extra += "\nTone: keep the language casual and conversational."
                     override_prompt = (self._get_ai_prompt() or '') + extra
 
+                    # #117 (supersedes the #100 "Context: <names>" header):
+                    # the only names on the wire are refreshed OFFER targets.
+                    # FORCE edits are already present in `text`; their targets
+                    # join the validator's protection set but are never sent
+                    # as model instructions.
+                    context_names = []
+                    try:
+                        from postprocessing.ai_processor import sanitize_context_names
+                        # The payload is built independently from OFFER-only
+                        # `harness_candidates`; this superset is for validator
+                        # neutralization and also protects pre-applied targets.
+                        context_names = sanitize_context_names(
+                            [c.target for c in harness_candidates]
+                            + applied_targets)
+                    except Exception as e:
+                        logger.debug("cleanup context names failed (non-fatal): %s", e)
+
                     raw_before_cleanup = text
                     t_cleanup_start = time.perf_counter()
-                    cleanup_attempt = self._ai_process(text, ai_config, prompt_override=override_prompt)
+                    cleanup_attempt = self._ai_process(
+                        text, ai_config, prompt_override=override_prompt,
+                        candidates=harness_candidates,
+                        contraction_style=contraction_policy)
                     self._last_cleanup_ms = (time.perf_counter() - t_cleanup_start) * 1000
 
                     # Safety wrapper — discard if cleanup would corrupt the transcription
@@ -480,21 +975,67 @@ class ResultThread(QThread):
                         raw_text=raw_before_cleanup,
                         cleanup_text=cleanup_attempt,
                         expected_lang=expected_lang_code,
-                        proper_nouns=self.context_proper_nouns,
+                        proper_nouns=validator_names,
                         t_cleanup_ms=self._last_cleanup_ms,
+                        context_names=context_names,
                     )
                     self._last_cleanup_outcome = reason
                     self._last_cleanup_attempt = cleanup_attempt if accepted else None
+                    # #96: user-visible cleanup health (tray balloon via main)
+                    health = _cleanup_health_event(reason, accepted)
+                    if health:
+                        provider_name = ai_config.get('provider', 'local')
+                        self.cleanupHealthSignal.emit(
+                            health,
+                            f"{provider_name}, {self._last_cleanup_ms:.0f} ms")
                     if not accepted:
-                        # Content-free at WARNING; the rejected text itself
-                        # only appears at DEBUG so default logs carry no
-                        # transcript content.
-                        logger.warning('Smart Cleanup discarded (%s) — falling back to raw.', reason)
-                        logger.debug('Discarded cleanup attempt: %r',
-                                     cleanup_attempt[:120].encode('ascii', errors='replace').decode('ascii'))
+                        logger.warning('Smart Cleanup discarded (%s) — falling back to raw',
+                                       reason)
+                        logger.debug(
+                            'Discarded cleanup candidate: %r',
+                            cleanup_attempt[:120].encode(
+                                'ascii', errors='replace').decode('ascii'))
                     else:
                         safe_out = text.encode('ascii', errors='replace').decode('ascii')
-                        logger.debug('Smart Cleanup accepted: %s', safe_out[:80])
+                        logger.info('Smart Cleanup accepted (%d chars)', len(text))
+                        logger.debug('Smart Cleanup accepted text: %s', safe_out[:80])
+
+                    # ---- VERIFY (#117) -------------------------------
+                    # The deterministic layer gets the LAST word on model
+                    # respellings. FORCE already ran on stable raw spans;
+                    # VERIFY may veto or recognize an OFFER, but never
+                    # backfills or relocates any substitution.
+                    text, harness_report = _harness_verify(
+                        raw_before_cleanup, text, harness_candidates,
+                        verify_names)
+                    self._last_harness_report = harness_report
+                    if harness_report.get('reverted'):
+                        logger.warning("Name harness veto — reverted %d change(s)",
+                                       len(harness_report['reverted']))
+                        logger.debug(
+                            "Name harness veto detail: %s",
+                            "; ".join(f"'{was}' -> '{now}'"
+                                      for was, now in harness_report['reverted'])[:200])
+
+                # ---- Contraction expansion (#4/#77) ------------------
+                # LAST, after VERIFY, for two reasons: the veto compares the
+                # raw dictation against the model's output, so an expansion
+                # applied here can never look like a name change to it; and
+                # whatever the model did or failed to do — declined, timed
+                # out, was rejected by the validator — the deterministic
+                # sweep still lands. Idempotent: re-running it on already
+                # expanded text is a no-op.
+                if text and contraction_policy == 'expand':
+                    try:
+                        from contraction_style import expand_contractions
+                        text, expanded = expand_contractions(text)
+                        if expanded:
+                            logger.info("Contractions expanded (%d)", len(expanded))
+                            logger.debug(
+                                "Contraction expansion detail: %s",
+                                "; ".join(f"{a} -> {b}" for a, b in expanded)[:160])
+                    except Exception as e:
+                        logger.debug("contraction expansion failed (non-fatal): %s", e)
 
             if not self.is_running:
                 return
@@ -503,12 +1044,18 @@ class ResultThread(QThread):
             safe_final = text.encode('ascii', errors='replace').decode('ascii')
             ai_cfg = ConfigManager.get_config_section('ai_processing') or {}
             provider_label = ai_cfg.get('provider', 'local')
-            logger.debug('After cleanup [%s] (%0.2fs): %s', provider_label, elapsed, safe_final)
+            logger.info('After cleanup [%s] (%0.2fs, %d chars)',
+                        provider_label, elapsed, len(text))
+            logger.debug('After cleanup text: %s', safe_final[:300])
 
             # Ensure trailing space survives regardless of which stage ran —
             # fuzzy matcher's split/join and Gemma's .strip() both drop trailing
             # whitespace. User wants consistent "space ready for next dictation".
-            if text and ConfigManager.get_config_value('post_processing', 'add_trailing_space'):
+            # NOT in edit mode (#75 QA): the result replaces a selection
+            # verbatim — appending a space would mutate it, including on the
+            # failure path that must return the selection unchanged.
+            if (text and not self.edit_mode
+                    and ConfigManager.get_config_value('post_processing', 'add_trailing_space')):
                 if not text.endswith(' '):
                     text = text + ' '
 
@@ -536,13 +1083,18 @@ class ResultThread(QThread):
             except Exception as e:
                 logger.debug('audio quality check failed (non-fatal): %s', e)
 
-            # Corpus logging — strictly additive, never breaks dictation
+            # Corpus logging — strictly additive, never breaks dictation.
+            # #88 safety regression: in Smart Edit mode `text` is the
+            # TRANSFORMED SELECTION — someone else's/document text, not the
+            # user's dictation. The corpus keeps the spoken instruction
+            # (parakeet_raw/fuzzy_corrected, the actual dictation) but never
+            # the edited selection content.
             self._save_to_corpus(
                 audio_data=audio_data,
                 duration_s=duration,
                 parakeet_raw=parakeet_raw_text,
                 fuzzy_corrected=fuzzy_corrected_text,
-                pipeline_final=text,
+                pipeline_final="" if self.edit_mode else text,
                 t_transcribe_ms=t_transcribe_ms,
                 t_fuzzy_ms=t_fuzzy_ms,
                 t_end_to_end_ms=(time.time() - start_time) * 1000,
@@ -604,10 +1156,19 @@ class ResultThread(QThread):
     def _format(self, text: str) -> str:
         formatting_enabled = ConfigManager.get_config_value('formatting_options', 'enabled')
         if formatting_enabled is None or formatting_enabled:
+            voice_commands = ConfigManager.get_config_value(
+                'formatting_options', 'voice_commands')
+            remove_fillers = ConfigManager.get_config_value(
+                'formatting_options', 'remove_fillers')
+            auto_capitalize = ConfigManager.get_config_value(
+                'formatting_options', 'auto_capitalize')
             formatter = FormattingProcessor(
-                voice_commands=ConfigManager.get_config_value('formatting_options', 'voice_commands') or True,
-                remove_fillers=ConfigManager.get_config_value('formatting_options', 'remove_fillers') or True,
-                auto_capitalize=ConfigManager.get_config_value('formatting_options', 'auto_capitalize') or True,
+                voice_commands=(True if voice_commands is None
+                                else voice_commands),
+                remove_fillers=(True if remove_fillers is None
+                                else remove_fillers),
+                auto_capitalize=(True if auto_capitalize is None
+                                 else auto_capitalize),
             )
             text = formatter.process(text)
 
@@ -634,7 +1195,8 @@ class ResultThread(QThread):
                 wf.setsampwidth(2)
                 wf.setframerate(self.sample_rate)
                 wf.writeframes(audio_data.tobytes())
-            logger.info('Debug audio saved: %s', path)
+            logger.info('Debug audio saved')
+            logger.debug('Debug audio path: %s', path)
         except Exception as e:
             logger.error('Failed to save debug audio: %s', e)
 
@@ -655,22 +1217,20 @@ class ResultThread(QThread):
         return True
 
     def _smart_edit(self, selected_text: str, instruction: str) -> str:
-        """Send selected text + spoken instruction to Gemma 4 for editing."""
+        """Apply the spoken instruction to the selection via the provider's
+        editor path (#75). Any failure returns the selection unchanged —
+        the spoken instruction must never be pasted over the user's text."""
         ai_config = ConfigManager.get_config_section('ai_processing') or {}
         ai_config = {**ai_config, 'enabled': True}
         try:
             from postprocessing.ai_processor import AIProcessor
             processor = AIProcessor(ai_config)
-            edit_prompt = (
-                "You are a text editor. The user has selected some text and given you "
-                "a spoken instruction. Apply the instruction to the selected text. "
-                "Output ONLY the edited text, nothing else. No explanations, no quotes, "
-                "no markdown formatting — just the revised text."
-            )
-            user_msg = f"Selected text:\n{selected_text}\n\nInstruction: {instruction}"
-            result = processor.process(user_msg, system_prompt=edit_prompt)
-            ConfigManager.console_print(f'Smart Edit result: {result[:80]}')
-            return result
+            edited, applied = processor.smart_edit(selected_text, instruction)
+            if applied:
+                ConfigManager.console_print(f'Smart Edit result: {edited[:80]}')
+            else:
+                ConfigManager.console_print('Smart Edit could not run — selection unchanged.')
+            return edited
         except Exception as e:
             logger.error("Smart Edit failed: %s", e)
             return selected_text
@@ -679,31 +1239,34 @@ class ResultThread(QThread):
         """Fire a non-blocking pre-warm ping to the cleanup provider.
 
         Called the moment recording starts so the warm-up overlaps with
-        audio capture and is invisible to the user. Self-deduping in
-        _ClaudeCliSession.prewarm() — calling it on every dictation is
-        cheap if the session is already warm.
+        audio capture and is invisible to the user. Self-deduping in the
+        session classes — calling it on every dictation is cheap if the
+        session is already warm.
 
-        Only relevant for the claude_cli provider; other providers either
-        have no idle penalty (local Gemma) or aren't supported here.
+        Relevant for the persistent claude_cli provider; other providers
+        either have no idle penalty (local Gemma) or aren't supported here.
         """
         try:
             ai_config = ConfigManager.get_config_section('ai_processing') or {}
             if not ai_config.get('enabled'):
                 return
-            if ai_config.get('provider') != 'claude_cli':
-                return
-            from postprocessing.ai_processor import _ClaudeCliSession
-            cli_model = ai_config.get('claude_cli_model') or 'haiku'
-            _ClaudeCliSession.get(model=cli_model).prewarm()
+            provider = ai_config.get('provider')
+            if provider == 'claude_cli':
+                from postprocessing.ai_processor import _ClaudeCliSession
+                cli_model = ai_config.get('claude_cli_model') or 'haiku'
+                _ClaudeCliSession.get(model=cli_model).prewarm()
         except Exception as e:
             logger.debug("prewarm cleanup provider failed (non-fatal): %s", e)
 
-    def _ai_process(self, text: str, ai_config: dict, prompt_override: str = None) -> str:
+    def _ai_process(self, text: str, ai_config: dict, prompt_override: str = None,
+                    candidates=None, contraction_style=None) -> str:
         try:
             from postprocessing.ai_processor import AIProcessor
             processor = AIProcessor(ai_config)
             ai_prompt = prompt_override or self._get_ai_prompt()
-            return processor.process(text, system_prompt=ai_prompt)
+            return processor.process(text, system_prompt=ai_prompt,
+                                     candidates=candidates,
+                                     contraction_style=contraction_style)
         except Exception as e:
             logger.error("AI processing failed: %s", e)
             return text
@@ -711,13 +1274,13 @@ class ResultThread(QThread):
     def _save_to_corpus(self, audio_data, duration_s, parakeet_raw, fuzzy_corrected,
                         pipeline_final, t_transcribe_ms, t_fuzzy_ms, t_end_to_end_ms,
                         language):
-        """Write audio + full sidecar JSON to the Dropbox-synced corpus folder.
+        """Write audio and full sidecar JSON to the configured corpus folder.
 
         Strictly additive — any failure is caught and logged. Never disrupts dictation.
         """
         try:
             corpus_cfg = ConfigManager.get_config_section('corpus_options') or {}
-            if not corpus_cfg.get('enabled', True):
+            if not corpus_cfg.get('enabled', False):
                 return
 
             corpus_root = corpus_cfg.get('path', '~/wiska-corpus')
@@ -734,6 +1297,8 @@ class ResultThread(QThread):
             process_name = getattr(ctx, 'process_name', '') if ctx else ''
             window_title = getattr(ctx, 'window_title', '') if ctx else ''
             nearby_text = getattr(ctx, 'nearby_text', '') if ctx else ''
+            corpus_context_text, corpus_context_nouns = _context_for_corpus(
+                ctx, self.context_proper_nouns)
             mode_name = getattr(ctx, 'mode', '') if ctx else ''
             ctx_source = "outlook_com" if process_name.upper() == 'OUTLOOK.EXE' and nearby_text \
                 else ("ui_automation" if nearby_text else "none")
@@ -767,8 +1332,8 @@ class ResultThread(QThread):
                 process_name=process_name,
                 window_title=window_title,
                 context_source=ctx_source,
-                context_text=nearby_text or "",
-                context_proper_nouns=self.context_proper_nouns,
+                context_text=corpus_context_text,
+                context_proper_nouns=corpus_context_nouns,
                 mode_rule_applied=f"{process_name}->{mode_name}" if process_name and mode_name else "",
                 email_sender_name=email_meta.get('sender_name', ''),
                 email_sender_address=email_meta.get('sender_address', ''),
@@ -785,6 +1350,8 @@ class ResultThread(QThread):
                 fuzzy_corrected=fuzzy_corrected,
                 pipeline_final=pipeline_final,
                 fuzzy_corrections=getattr(self, '_last_fuzzy_corrections', []),
+                harness_candidates=getattr(self, '_last_harness_candidates', []),
+                harness_report=getattr(self, '_last_harness_report', None) or {},
                 dictation_expected_lang=language or '',
                 dictation_context_lang=getattr(self.context_result, 'suggested_language', '') if self.context_result else '',
                 dictation_context_style=getattr(self.context_result, 'style', 'neutral') if self.context_result else 'neutral',
@@ -795,8 +1362,11 @@ class ResultThread(QThread):
 
             audio_path = save_dictation(corpus_root, record, git_commit=GIT_COMMIT)
 
-            # Register paste with the send monitor so ItemSend can correlate
-            if audio_path:
+            # Register paste with the send monitor so ItemSend can correlate.
+            # Not in edit mode (#88): the paste is the transformed selection,
+            # and correlating it would copy that content into sent_emails
+            # matched-slice records.
+            if audio_path and not self.edit_mode:
                 import socket, os
                 hostname = socket.gethostname()
                 ts_name = os.path.basename(audio_path).replace('.wav', '.json')

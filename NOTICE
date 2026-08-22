@@ -16,9 +16,8 @@ and self-measurement system, AI cleanup tiers, and a concurrent
 transcription roadmap.
 
 This program is free software: you can redistribute it and/or modify it
-under the terms of the GNU General Public License as published by the
-Free Software Foundation, either version 3 of the License, or (at your
-option) any later version. See LICENSE for the full text.
+under the terms of version 3 of the GNU General Public License as published
+by the Free Software Foundation. See LICENSE for the full text.
 
 Third-party models, datasets, and libraries are credited in
 THIRD_PARTY_NOTICES.md.

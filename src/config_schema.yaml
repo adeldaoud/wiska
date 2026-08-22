@@ -1,16 +1,7 @@
 # Configuration options for the Whisper models
 model_options:
-  use_api:
-    value: false
-    type: bool
-    description: "Toggle to choose whether to use the OpenAI API or a local Whisper model for transcription."
-
-  # Common configuration options for both API and local models
+  # Common file-transcription configuration options
   common:
-    vocabulary:
-      value: ""
-      type: str
-      description: Comma-separated custom terms biased into recognition
     language:
       value: null
       type: str
@@ -23,28 +14,17 @@ model_options:
       value: null
       type: str
       description: "A string used as an initial prompt to condition the transcription. More info: https://platform.openai.com/docs/guides/speech-to-text/prompting"
-
-  # Configuration options for the OpenAI API
-  api:
-    model:
-      value: whisper-1
+    vocabulary:
+      value: ""
       type: str
-      description: "The model to use for transcription. Currently only 'whisper-1' is available."
-    base_url:
-      value: https://api.openai.com/v1
-      type: str
-      description: "The base URL for the API. Can be changed to use a local API endpoint."
-    api_key:
-      value: null
-      type: str
-      description: "Your API key for the OpenAI API. Required for non-local API usage."
+      description: "Comma-separated custom terms supplied as vocabulary hints to transcription and name correction."
 
   # Configuration options for the faster-whisper model
   local:
     model:
       value: small
       type: str
-      description: "File-transcription backend. Default 'small' = vanilla whisper-small (fast, moderate accuracy). For Swedish-heavy use, try 'KBLab/kb-whisper-small' — Swedish-specialized fine-tune with ~2× better Swedish WER at the same size and comparable English performance (FLEURS 2026-04-15, issue #42). Larger models (large-v3-turbo, large-v3) trade latency for accuracy."
+      description: "File-transcription backend. Default 'small' = vanilla whisper-small (fast, moderate accuracy). For Swedish-heavy use, try 'KBLab/kb-whisper-small' — a Swedish-specialized fine-tune. Larger models (large-v3-turbo, large-v3) trade latency for accuracy."
       options:
         - small
         - KBLab/kb-whisper-small
@@ -197,14 +177,14 @@ misc:
     type: bool
     description: "Set to true to play a noise after the transcription has been typed out."
 
-# LocalWisper: Hotkey options
+# Wiska: Hotkey options
 hotkey_options:
   hold_threshold_ms:
     value: 500
     type: int
     description: "Hold duration threshold in ms for single-key hotkeys (e.g., space). Only applies when activation_key is a single key without modifiers."
 
-# LocalWisper: Language detection
+# Wiska: Language detection
 language_options:
   primary:
     value: en
@@ -219,7 +199,7 @@ language_options:
     type: float
     description: "Confidence threshold for switching to secondary language. Range: 0.0-1.0."
 
-# LocalWisper: Speaker diarization (file transcription mode)
+# Wiska: Speaker diarization (file transcription mode)
 diarization_options:
   enabled:
     value: false
@@ -248,7 +228,7 @@ diarization_options:
     type: int
     description: "Maximum number of speakers to detect. null = auto-detect."
 
-# LocalWisper: Smart text formatting
+# Wiska: Smart text formatting
 formatting_options:
   enabled:
     value: true
@@ -266,8 +246,12 @@ formatting_options:
     value: true
     type: bool
     description: "Auto-capitalize first word and words after sentence-ending punctuation."
+  context_name_fixes:
+    value: true
+    type: bool
+    description: "Apply evidence-approved harness name fixes even when Smart Cleanup is off (#117). Two narrow harness paths qualify: a high-confidence match to your own custom dictionary, or a unique one-letter/phonetic match to a verified direct To/Cc participant from the same still-focused Outlook Inspector in a greeting such as 'Thanks Zio'. Explicit dictionary aliases run earlier as exact user-authored mappings. Names merely visible on screen and the global Outlook contact roster are never written by code. Each harness fix is logged as 'Context name fix'."
 
-# LocalWisper: Output options
+# Wiska: Output options
 output_options:
   typing_method:
     value: clipboard
@@ -281,7 +265,7 @@ output_options:
     type: str
     description: "Default output directory for file transcriptions. null = same directory as input file."
 
-# LocalWisper: Modes — auto-switched based on focused app, also manually selectable via tray menu
+# Wiska: Modes — auto-switched based on focused app, also manually selectable via tray menu
 modes:
   active_mode:
     value: dictation
@@ -302,7 +286,37 @@ modes:
     code:
       description: "Technical writing and code comments"
 
-# LocalWisper: AI post-processing (Smart Cleanup + Smart Edit)
+# Wiska: ephemeral foreground-application context (#104)
+context_agent:
+  read_content:
+    value: true
+    type: bool
+    description: "Read ephemeral text from the dictation target to improve language, style, and proper-name handling. Captured context is not persisted by this feature."
+  capture_strategy:
+    value: window_walk
+    type: str
+    description: "Generic app capture strategy. 'window_walk' harvests visible text from the foreground window under hard bounds; 'focused' preserves the legacy focused-control-only read. Outlook always tries read-only COM first."
+    options:
+      - focused
+      - window_walk
+  walk_max_depth:
+    value: 8
+    type: int
+    description: "Maximum UI Automation tree depth for window_walk (root = 0; hard-clamped in code)."
+  walk_max_nodes:
+    value: 600
+    type: int
+    description: "Maximum number of UI Automation controls inspected per window_walk (hard-clamped in code)."
+  walk_max_chars:
+    value: 3000
+    type: int
+    description: "Maximum number of ephemeral context characters captured per dictation (hard-clamped in code)."
+  walk_budget_ms:
+    value: 30
+    type: int
+    description: "UIA caller budget in milliseconds. Code clamps this to 32 ms or less, reserving one Windows scheduler quantum inside the 50 ms caller budget. The same accounted worker may finish a bounded runtime-only cache snapshot after the caller returns."
+
+# Wiska: AI post-processing (Smart Cleanup + Smart Edit)
 ai_processing:
   enabled:
     value: false
@@ -327,13 +341,33 @@ ai_processing:
   provider:
     value: local
     type: str
-    description: "AI provider for Smart Cleanup. 'local' = Gemma via llama-cpp-python (offline, free). 'claude_cli' = Claude via the CLI (fast, high quality, uses your existing CLI auth). 'ollama' = local model via Ollama server (install from ollama.com, fast on GPU). 'anthropic' = Claude via Python SDK (needs ANTHROPIC_API_KEY). 'openai_compatible' = any OpenAI-compatible server."
+    description: "AI provider for Smart Cleanup. Nonlocal providers receive transcript text plus sanitized proposed name substitutions derived from active-window or Outlook context when cleanup is enabled. 'local' = Gemma via llama-cpp-python (offline, free). 'claude_cli' = Claude via a tool-disabled, customization-free CLI subprocess (uses your existing CLI auth). 'ollama' = a local Ollama server. 'anthropic' = Claude API (install the cloud extra and set ANTHROPIC_API_KEY). 'openai_compatible' = an OpenAI-compatible endpoint."
     options:
       - local
       - claude_cli
       - ollama
       - anthropic
       - openai_compatible
+  anthropic_model:
+    value: claude-haiku-4-5
+    type: str
+    description: "Claude API model used by the 'anthropic' provider."
+  anthropic_api_key:
+    value: null
+    type: str
+    description: "Claude API key for the 'anthropic' provider. Prefer the ANTHROPIC_API_KEY environment variable on shared computers."
+  openai_compatible_model:
+    value: local-model
+    type: str
+    description: "Model identifier sent to the 'openai_compatible' endpoint."
+  openai_compatible_base_url:
+    value: http://localhost:1234/v1
+    type: str
+    description: "Base URL for the OpenAI-compatible cleanup endpoint. A non-loopback URL receives transcript text when cleanup is enabled."
+  openai_compatible_api_key:
+    value: null
+    type: str
+    description: "API key for the OpenAI-compatible endpoint. Prefer the OPENAI_API_KEY environment variable on shared computers."
   ollama_model:
     value: gemma3:1b
     type: str
@@ -356,18 +390,43 @@ ai_processing:
     value: true
     type: bool
     description: "Always run AI cleanup on every dictation, regardless of length. Turn OFF only if cleanup is slow (5+ seconds) and you want to skip short well-formed text (~55% of dictations)."
+  contraction_style:
+    value: auto
+    type: str
+    description: "How contractions are written in the final text. 'auto' = expand them only when the context looks formal (the email/document style Wiska already detects), otherwise keep exactly what you said. 'as_spoken' = never change a contraction. 'expand' = always write them out ('don't' -> 'do not', 'I'm' -> 'I am'). Only unambiguous contractions are expanded by the deterministic pass; ambiguous forms ('it's' = it is or it has, 'I'd' = I would or I had) and 'let's' are always left alone, and code mode and non-English dictation are never touched."
+    options:
+      - auto
+      - as_spoken
+      - expand
+  harness:
+    max_candidates:
+      value: 6
+      type: int
+      description: "Name harness (#117): most approved name substitutions sent to the cleanup model per dictation. Clamped to 1-20."
+    similarity_threshold:
+      value: 78
+      type: int
+      description: "Name harness (#117): minimum character similarity (%) for a short dictated word to be OFFERED to the cleanup model as a substitution for a name found on your screen. Similarity is only a sanity bound — every single-word proposal also requires an identical phonetic code, and two-word spans of ordinary words are only offered when the target is one of YOUR custom-dictionary terms. Clamped to 60-100."
+    deterministic_threshold:
+      value: 90
+      type: int
+      description: "Name harness (#117): minimum similarity (%) for the custom-dictionary route to apply a substitution WITHOUT the AI (see formatting_options.context_name_fixes). This is the last of several safety gates: the target must be user-curated, the source must pass phonetic and common-word guards, and ambient screen/contact-roster names never qualify. Direct To/Cc greeting repairs use a separate source-aware rule (unique one-letter/phonetic miss plus vocative syntax), because short names such as Zio cannot safely use a global similarity threshold. Clamped to 70-100, never below similarity_threshold, and never below 90 in effect."
 
-# LocalWisper: Logging
+# Wiska: Logging
 logging_options:
   level:
     value: INFO
     type: str
-    description: "Log level for the application."
+    description: "Log level. INFO records operational events and timings without transcript or name content; DEBUG may include transcript snippets, names, paths, and window context."
     options:
       - DEBUG
       - INFO
       - WARNING
       - ERROR
+  save_audio:
+    value: false
+    type: bool
+    description: "Keep each captured recording in logs/ for troubleshooting. Disabled by default because recordings may contain sensitive speech."
 
 corpus_options:
   enabled:
@@ -377,15 +436,19 @@ corpus_options:
   path:
     value: "~/wiska-corpus"
     type: str
-    description: "Root folder for the corpus. Use a Dropbox-synced path so multiple machines can contribute. Per-hostname subdirectories prevent collisions."
+    description: "Root folder for the optional local corpus. Choose a synchronized folder only if you intentionally want its audio, transcripts, and email-derived data uploaded to that sync provider."
   capture_sent_emails:
     value: false
     type: bool
     description: "Hook Outlook's ItemSend event to capture final email body when user sends. Diffs paste-vs-final = free pseudo-ground-truth for post-editing."
+  context_retention_days:
+    value: 0
+    type: int
+    description: "Rolling retention for contexts/ email snapshots. 0 = OFF (the default — nothing is ever deleted). Set to e.g. 30 to opt in to purging snapshots older than that many days at app startup. sent_emails/ is never touched either way."
   user_id:
     value: "unknown"
     type: str
-    description: "Short stable identifier for the dictating user (e.g. 'taylor', 'stellan'). Distinguishes speakers when multiple users share a corpus. Required to be unique per person."
+    description: "Short stable identifier for the dictating user (e.g. 'user1'). Distinguishes speakers when multiple users share a corpus. Required to be unique per person."
   user_display_name:
     value: ""
     type: str

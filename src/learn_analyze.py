@@ -1,6 +1,6 @@
 """Phase 1 of issue #43 — cross-machine learned vocabulary analysis.
 
-Read-only tool that walks the entire Dropbox-synced corpus and answers:
+Read-only tool that walks the configured corpus and answers:
 "Which fuzzy corrections were right, and which were wrong?"
 
 It does this by cross-referencing:
@@ -13,7 +13,7 @@ final email (using the same _classify_outcome logic from outlook_send_monitor).
 Outputs:
   - Ranked false-positive list (corrections the user consistently rejected)
   - Ranked true-positive list (corrections the user consistently kept)
-  - Validation of static PROTECTED_WORDS vs real corpus data
+  - Validation of static PROTECTED_WORDS against opt-in corpus data
   - Per-machine dataset stats
   - Coverage summary (how many corrections have outcome data vs. not)
 
@@ -413,7 +413,7 @@ def consolidate(corpus_root: Path, user_id: str) -> dict:
     try:
         learned_dir = corpus_root / "learned"
         learned_dir.mkdir(parents=True, exist_ok=True)
-        # Write per-hostname to prevent Dropbox conflicts when multiple
+        # Write per-hostname to prevent synchronization conflicts when multiple
         # machines consolidate simultaneously. The matcher reads ALL
         # vocabulary-<user_id>-*.json files and merges them.
         import socket
@@ -423,8 +423,8 @@ def consolidate(corpus_root: Path, user_id: str) -> dict:
             json.dumps(vocabulary, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        logger.info("learned: wrote vocabulary for user '%s' (%d protected, %d reinforced, %d blocklist)",
-                     user_id, len(learned_protected), len(reinforced), len(blocklist_pairs))
+        logger.info("learned: wrote vocabulary (%d protected, %d reinforced, %d blocklist)",
+                    len(learned_protected), len(reinforced), len(blocklist_pairs))
     except Exception as e:
         logger.warning("learned: failed to write vocabulary: %s", e)
 
@@ -435,7 +435,7 @@ def load_learned_vocabulary(corpus_root: str | Path, user_id: str) -> dict | Non
     """Load and merge all vocabulary files for a user across machines.
 
     Reads all vocabulary-<user_id>-*.json files (per-hostname) and merges
-    their learned entries. This prevents Dropbox conflicts while giving
+    their learned entries. This prevents sync-provider conflicts while giving
     each machine access to all machines' learnings.
     """
     try:
@@ -590,7 +590,7 @@ def _print_markdown(report: dict):
     with_out = report["events_with_outcome"]
     decisive = report["events_decisive"]
     if total == 0:
-        print("No fuzzy corrections found in the corpus yet. Use LocalWisper")
+        print("No fuzzy corrections found in the corpus yet. Use Wiska")
         print("with context vocabulary active (dictate into Outlook replies)")
         print("and send a few emails so we can see outcomes.")
     elif with_out == 0:
@@ -602,7 +602,7 @@ def _print_markdown(report: dict):
         print("  - The user edited in a non-Outlook window before sending")
         print()
         print("**Recommendation:** keep using the system normally. As dictations")
-        print("accumulate with the new code (#37, #38, #39 all shipped), outcome")
+        print("accumulate with outcome capture enabled, the available outcome")
         print("data will grow. Re-run this analysis in a few days.")
     else:
         coverage = with_out / total * 100

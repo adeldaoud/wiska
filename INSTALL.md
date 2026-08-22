@@ -12,6 +12,9 @@ failure points.
   wheels for newer versions yet). [Download](https://www.python.org/downloads/) and
   check "Add python.exe to PATH" during setup.
 - **Git** — [download](https://git-scm.com/downloads)
+- **FFmpeg** — required only for file transcription and the Explorer context menu.
+  Install a Windows build linked from [ffmpeg.org](https://ffmpeg.org/download.html),
+  add its `bin` folder to `PATH`, and verify `ffmpeg -version` in a new terminal.
 - A microphone, ~2 GB of RAM headroom, and ~2 GB of disk for the core speech model
   (the optional local cleanup model adds ~5 GB)
 
@@ -38,20 +41,28 @@ If `python --version` shows something other than 3.12, call the launcher explici
 
 ```powershell
 & $env:USERPROFILE\venvs\wiska\Scripts\pip install -U pip setuptools wheel
-& $env:USERPROFILE\venvs\wiska\Scripts\pip install -r requirements-py312.txt
-& $env:USERPROFILE\venvs\wiska\Scripts\pip install "onnx-asr[hub]"
+& $env:USERPROFILE\venvs\wiska\Scripts\pip install .
 ```
 
 **Optional — local AI cleanup.** Only needed if you later enable the local text-cleanup
 model (off by default):
 
 ```powershell
-& $env:USERPROFILE\venvs\wiska\Scripts\pip install llama-cpp-python
+& $env:USERPROFILE\venvs\wiska\Scripts\pip install ".[local-cleanup]"
 ```
 
 This one compiles C++ on some machines (5-10 minutes, and it may want the
 [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)).
 Skip it entirely for plain dictation.
+
+Other optional features have separate extras and do not install on a core setup:
+
+```powershell
+# Cloud cleanup providers
+& $env:USERPROFILE\venvs\wiska\Scripts\pip install ".[cloud]"
+# Speaker diarization
+& $env:USERPROFILE\venvs\wiska\Scripts\pip install ".[diarization]"
+```
 
 ## Step 4 — first run
 
@@ -87,10 +98,13 @@ Double-click starts it silently in the tray. For autostart: `Win+R` → `shell:s
 
 ## Uninstalling
 
-Wiska keeps no hidden state: delete the repo folder, the venv folder, and (if you want
-the model caches gone) `%USERPROFILE%\.cache\huggingface\hub`. If you enabled the
-opt-in corpus feature, its folder is wherever you configured it (default
-`~/wiska-corpus`).
+Quit Wiska from the tray first. The app's local state lives in the repository
+(`src/config.yaml` and `logs/`), the virtual environment, and model caches under
+`%USERPROFILE%\.cache\huggingface\hub`. If you installed the Explorer context menu, run
+`python scripts\install_context_menu.py uninstall` from an elevated terminal before
+removing the repository. The optional corpus lives wherever you configured it
+(default `~/wiska-corpus`) and can contain audio, transcripts, and sent-email text;
+decide separately whether you want to retain it.
 
 ## Troubleshooting
 
@@ -101,11 +115,11 @@ opt-in corpus feature, its folder is wherever you configured it (default
 | `OSError: [WinError 1114] ... c10.dll` at startup | torch/Qt DLL ordering | Already handled in `main.py` (torch imports first); if you edited imports, restore that order |
 | First run stuck at "downloading" | Slow Hugging Face download of the 600 MB model | Let it finish once; it is cached afterwards. Corporate proxies may need `HF_HUB_OFFLINE` unset and a working proxy config |
 | No tray icon | It is in the overflow area | Click the `^` arrow near the clock; drag the icon out to pin it |
-| Hotkey does nothing | Another instance is running | Wiska binds port 17459 as a single-instance guard; check the tray, or `taskkill /F /IM pythonw.exe` and relaunch |
+| Hotkey does nothing | Another instance may be running | Wiska binds port 17459 as a single-instance guard; quit the existing Wiska tray process before relaunching |
 | Nothing transcribes, mic works elsewhere | Wrong input device or muted level | Windows Settings → System → Sound → Input: select the mic and raise its level; then restart Wiska |
 | Dictation works but text lands nowhere | Focus moved during dictation | Click into the target field before holding CapsLock; Wiska pastes at the focused cursor |
 | CapsLock LED stays on after quitting | The LED state outlives the hook | Tap CapsLock once; cosmetic only |
-| `No module named pythoncom` in the console | pywin32 missing (Outlook-context features) | `pip install pywin32` in the venv — it is in requirements, so this usually means the wrong venv is active |
+| `No module named pythoncom` in the console | pywin32 missing (Outlook-context features) | `pip install pywin32` in the venv — it is a core dependency, so this usually means the wrong venv is active |
 
 Still stuck? Open an issue with the console output of
 `& $env:USERPROFILE\venvs\wiska\Scripts\python run.py` — the first 30 lines usually

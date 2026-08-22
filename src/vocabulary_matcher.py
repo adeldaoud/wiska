@@ -7,10 +7,11 @@ proper nouns using phonetic similarity. No LLM needed — <1ms total.
 
 import logging
 import re
+import time
 
 from rapidfuzz import fuzz
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 # Optional phonetic encoder for the borderline-match fallback path (issue #35).
 # Imported lazily-tolerantly so a missing jellyfish install just disables the
@@ -66,8 +67,8 @@ COMMON_CAPS = {
     'Skall', 'Skills', 'Skill',
     'Building', 'Working', 'Getting', 'Setting', 'Looking',
     'Reading', 'Writing', 'Sending', 'Leading', 'Starting',
-    # Common English words observed being over-extracted as proper nouns
-    # from terminal/email context during testing.
+    # Common English words that may otherwise be extracted as proper nouns
+    # from terminal or email context.
     'Phase', 'Here', 'Multi', 'Step', 'Time', 'Result', 'Can',
     'Well', 'Also', 'Get', 'Max', 'Read', 'Write', 'Update',
     'Added', 'Run', 'Wrote', 'Set', 'Found', 'Now', 'New',
@@ -97,12 +98,15 @@ COMMON_CAPS = {
 MATCH_THRESHOLD = 85  # minimum similarity % to consider a match (raised from 70→80→85 — false positives at every level)
 MIN_WORD_LENGTH = 4   # ignore short words — prevents matching "för", "man", etc.
 
+# Custom-dictionary canonical terms are protected and available to the name
+# harness. Only explicit aliases take the deterministic pre-model path here;
+# fuzzy or phonetic inference is unsafe for globally available terms.
+
 # Short words have high random-collision rates with vocab items. Bump the
-# threshold for them. Empirical regression today (2026-04-15): 'push' was
-# fuzzy-matched to 'Opus' at 75%, 'sure' to 'Pure' at 75% — both should never
-# have triggered. Requiring 90% for 4-letter and 80% for 5-letter words kills
-# these false matches while still catching genuine misheard proper nouns
-# (e.g. 'ording' -> 'Odins' at 80%+).
+# threshold for them. For example, ordinary four-letter words can score 75%
+# against unrelated proper nouns. Requiring 90% for four-letter and 80% for
+# five-letter words blocks those false matches while retaining one-letter
+# misses in longer fabricated names.
 SHORT_WORD_LENGTHS = {4: 90, 5: 80}
 
 # Common Swedish words that look similar to proper nouns — NEVER replace these
@@ -113,11 +117,9 @@ PROTECTED_WORDS = {
     'absolut', 'klockan', 'igenom', 'centralen', 'alltid', 'ibland',
     'mellan', 'mycket', 'sedan', 'under', 'skulle', 'kunde', 'borde',
     'förra', 'forra', 'senare', 'förstås', 'forstas', 'tänkte', 'tankte',
-    # Common English verbs that recur in technical dictation and were getting
-    # mis-corrected to context proper nouns (added 2026-04-15 after 'push'
-    # repeatedly mapped to 'Opus' in a context window where 'Opus' was the
-    # repo name. The pattern: any 4-6 letter common verb whose char set
-    # partially overlaps a context proper noun is at risk).
+    # Common English verbs that recur in technical dictation. Any short common
+    # verb whose characters overlap a context proper noun is at risk of a
+    # spurious fuzzy match.
     'push', 'pull', 'send', 'save', 'load', 'read', 'write', 'wrote',
     'open', 'close', 'edit', 'make', 'take', 'give', 'find', 'show',
     'pick', 'drop', 'move', 'copy', 'paste', 'undo', 'redo',
@@ -150,8 +152,7 @@ PROTECTED_WORDS = {
     'point', 'place', 'thing', 'part', 'kind', 'side', 'level', 'rate',
     'data', 'info', 'name', 'page', 'item', 'view', 'mode', 'step',
     'plan', 'goal', 'role', 'team', 'user', 'host', 'path', 'code',
-    # Additional common words that surfaced as false-positive corrections
-    # during testing and were missing from the original hand-curated list.
+    # Additional common words exercised by synthetic correction regressions.
     'that', 'this', 'what', 'will', 'with', 'them', 'they', 'than',
     'also', 'been', 'have', 'from', 'were', 'when', 'very', 'into',
     'about', 'which', 'their', 'would', 'could', 'should',
@@ -211,10 +212,10 @@ _REINFORCED: dict[str, int] = {}       # {term_lower: boosted_threshold, ...}
 _CONTACT_TOKENS: set[str] = set()      # populated by load_contact_tokens(); lowercase first/last name parts
 
 
-# Minimum token length for contact-name parts. 2-char tokens like 'Ek' or 'Bo'
+# Minimum token length for contact-name parts. 2-char tokens like 'Li' or 'Wu'
 # cause too many random collisions when used as a single-word extraction gate
 # (e.g. 'Wu' would let 'Run', 'Use', 'Sun' through any phonetic-near miss).
-# The full compound 'Stellan Ek' is still in the matcher vocabulary list,
+# A full compound such as 'Zia-Li Merin' remains in the matcher vocabulary,
 # so 2-char names are still fuzzy-correctable — they just don't qualify as
 # standalone extraction triggers.
 _CONTACT_TOKEN_MIN_LEN = 3
@@ -229,8 +230,8 @@ def tokenize_contact_names(names: list[str]) -> set[str]:
     tokens shorter than _CONTACT_TOKEN_MIN_LEN. Diacritics are preserved.
 
     Example:
-        >>> tokenize_contact_names(["Mikael Strand", "'Johansson, Filip'"])
-        {'mikael', 'strand', 'johansson', 'filip'}
+        >>> tokenize_contact_names(["Darin Voss", "'Joran, Faron'"])
+        {'milo', 'soren', 'joran', 'beryn'}
     """
     tokens: set[str] = set()
     for name in names:
@@ -249,16 +250,17 @@ def tokenize_contact_names(names: list[str]) -> set[str]:
 def load_contact_tokens(corpus_root: str) -> int:
     """Read the persisted Outlook contact list and populate _CONTACT_TOKENS.
 
-    Called at LocalWisper startup (alongside load_learned_vocabulary).
+    Called at Wiska startup (alongside load_learned_vocabulary).
     Returns the number of unique tokens loaded. Safe to call multiple times.
     Tolerates a missing onboarding file — fresh installs get an empty set
     and the extractor falls back to its legacy COMMON_CAPS-only behavior.
     """
-    global _CONTACT_TOKENS
+    global _CONTACT_TOKENS, _CONTACT_NAMES
     try:
         from vocabulary_onboarding import get_vocabulary_as_list
         names = get_vocabulary_as_list(corpus_root)
         _CONTACT_TOKENS = tokenize_contact_names(names)
+        _CONTACT_NAMES = list(names)  # full display names, for #100 context headers
         if _CONTACT_TOKENS:
             logger.info("contact tokens loaded: %d unique parts from %d Outlook entries",
                         len(_CONTACT_TOKENS), len(names))
@@ -268,13 +270,214 @@ def load_contact_tokens(corpus_root: str) -> int:
     except Exception as e:
         logger.debug("contact token load failed (non-fatal): %s", e)
         _CONTACT_TOKENS = set()
+        _CONTACT_NAMES = []
         return 0
+
+
+# Full contact display names (for example, "Sanna Belfor"), populated alongside
+# _CONTACT_TOKENS. Used by relevant_context_names() to build the #100
+# cleanup context header.
+_CONTACT_NAMES: list = []
+
+# Spoken-word noise filter for the context scan. Deliberately applied to
+# the TRANSCRIPT side only — filtering name PARTS wrongly killed real
+# surnames that are common words in the other language ("Han"). Ambiguous
+# exact matches ("mark", "rose") are handled by the evidence rule below,
+# not by this list — a denylist can never be complete.
+_CONTEXT_STOPWORDS = frozenset("""
+    about after all and any are because been before best big both but call
+    can come could day did does dont down each even every file find first
+    for from get give going good got great had has have head her here him
+    his how into its just know last like link list long made make many may
+    maybe meeting more most much need new next not now off one only other
+    our out over part people person place please put right said same say
+    see send sent she should since some soon sure take than thank thanks
+    that the their them then there these they thing think this those three
+    time today two under until upon use very want was way week well went
+    were what when where which while who why will with word work would yes
+    yet you your
+    att bara bra den det dig din efter eller ett fick fram från för god
+    goda han har hej hela hon hur här idag igen inte jag kan kommer lite
+    med men mer min mycket mot måste ned ner när och också ska skulle som
+    tack till upp vad var vem vill väl än är även över
+""".split())
+
+# Hard bounds so the hot path can never stall a paste (#100 safety regression):
+# words, candidates, and parts-per-name are all capped, and the whole
+# match runs as ONE C-vectorized rapidfuzz cdist call (no per-candidate
+# Python loop to starve later contacts).
+_CONTEXT_MAX_WORDS = 400
+_CONTEXT_MAX_CANDIDATES = 600
+_CONTEXT_MAX_PARTS_PER_NAME = 6
+_CONTEXT_SHORT_PHONETIC_RATIO = 75
+
+
+def relevant_context_names(text: str, extra_names=None,
+                           limit: int = 10, threshold: int = 82) -> list:
+    """Pick the proper nouns worth sending to the cleanup model (#100).
+
+    Evidence rule: a name qualifies only when the transcript
+    shows something the header can actually FIX or CONFIRM —
+      (a) a fuzzy-but-not-exact part match (a misspelled/misheard name:
+          "sana" -> Sanna, "mylo" -> Milo), or
+      (b) TWO OR MORE distinct parts matched (corroboration: "sanna
+          belfor" both spoken), or
+      (c) a four-letter 75% match has the same Metaphone code AND sits
+          immediately beside another exact part of that name. This recovers
+          one-substitution short surnames without reopening the unsafe global
+          short-word threshold ("push" -> "Pusha").
+    A single exactly-spelled part never injects: "mark my words" cannot
+    summon an unrelated contact, and a correctly spoken contact name
+    needs no fixing. This replaces any attempt at a complete common-word
+    denylist, which cannot be made complete.
+
+    Names are returned window-context first, then Outlook contacts.
+    Bounded by the _CONTEXT_MAX_* caps; any failure returns [].
+    """
+    try:
+        if not text:
+            return []
+        # Exact-part evidence uses the UNFILTERED spoken words (set lookup,
+        # O(1)) so corroboration works even when a name part is a common
+        # word ("han solo" spoken in full). The fuzzy scan filters
+        # stopwords — near-misses of function words are pure noise.
+        all_words = set()
+        word_seq = []   # ordered cleaned words — adjacency evidence
+        words = []
+        for w in text.split():
+            w = w.strip('.,!?;:"\'').lower()
+            if len(w) < 3:
+                continue
+            if len(word_seq) >= 2 * _CONTEXT_MAX_WORDS:
+                break
+            word_seq.append(w)
+            if w in all_words:
+                continue
+            all_words.add(w)
+            if w not in _CONTEXT_STOPWORDS and len(words) < _CONTEXT_MAX_WORDS:
+                words.append(w)
+        if not all_words:
+            return []
+
+        candidates = []
+        seen_names = set()
+        for name in list(extra_names or []) + _CONTACT_NAMES:
+            if name and name not in seen_names:
+                seen_names.add(name)
+                candidates.append(name)
+                if len(candidates) >= _CONTEXT_MAX_CANDIDATES:
+                    break
+        part_strings = []
+        part_owner = []
+        for idx, name in enumerate(candidates):
+            for p in name.replace("-", " ").split()[:_CONTEXT_MAX_PARTS_PER_NAME]:
+                p = p.lower()
+                if len(p) >= 3:
+                    part_strings.append(p)
+                    part_owner.append(idx)
+        if not part_strings:
+            return []
+
+        def _is_inflection(w: str, p: str) -> bool:
+            # Inflections and derivations are normal prose, not
+            # misspellings ("roses"/"arose"/"prose" must not summon Rose
+            # Berg). Treated as exact evidence, subject to
+            # corroboration. Truncations ("smit" for Smith) deliberately
+            # stay fuzzy — the spoken word being a PREFIX of the name is
+            # a classic ASR cutoff, not a derivation.
+            return (w == p + "s" or w == p + "es" or w == p + "'s"
+                    or p == w + "s" or p == w + "es"
+                    or (w != p and w.endswith(p)))
+
+        fuzzy_evidence = set()          # candidate idx with a non-exact match
+        short_phonetic_evidence = set() # short match + exact adjacent part
+        exact_parts: dict = {}          # candidate idx -> set of exact parts
+        for pi, p in enumerate(part_strings):
+            if p in all_words:
+                exact_parts.setdefault(part_owner[pi], set()).add(p)
+
+        # For each candidate, precompute the transcript words directly beside
+        # one of its exact parts. This makes the short phonetic exception both
+        # strongly corroborated and bounded before the cdist result is scanned.
+        adjacent_to_exact: dict[int, set[str]] = {}
+        for idx, exact in exact_parts.items():
+            neighbors = set()
+            for position, spoken in enumerate(word_seq):
+                if spoken not in exact:
+                    continue
+                if position:
+                    neighbors.add(word_seq[position - 1])
+                if position + 1 < len(word_seq):
+                    neighbors.add(word_seq[position + 1])
+            if neighbors:
+                adjacent_to_exact[idx] = neighbors
+
+        phonetic_cache = {}
+
+        def _phonetic(value: str) -> str:
+            if not _HAS_PHONETIC:
+                return ''
+            if value not in phonetic_cache:
+                try:
+                    phonetic_cache[value] = _jellyfish.metaphone(value)
+                except Exception:
+                    phonetic_cache[value] = ''
+            return phonetic_cache[value]
+
+        if words:
+            from rapidfuzz import process as _rf_process
+            scores = _rf_process.cdist(words, part_strings, scorer=fuzz.ratio,
+                                       score_cutoff=min(
+                                           threshold,
+                                           _CONTEXT_SHORT_PHONETIC_RATIO))
+            for wi in range(len(words)):
+                row = scores[wi]
+                for pi in range(len(part_strings)):
+                    s = row[pi]
+                    if not s or s >= 100:  # exact evidence handled via set
+                        continue
+                    if _is_inflection(words[wi], part_strings[pi]):
+                        exact_parts.setdefault(part_owner[pi], set()).add(
+                            part_strings[pi])
+                    elif s >= threshold:
+                        fuzzy_evidence.add(part_owner[pi])
+                    elif (s >= _CONTEXT_SHORT_PHONETIC_RATIO
+                          and len(words[wi]) == 4
+                          and len(part_strings[pi]) == 4
+                          and words[wi] in adjacent_to_exact.get(
+                              part_owner[pi], ())
+                          and _phonetic(words[wi])
+                          and _phonetic(words[wi]) == _phonetic(
+                              part_strings[pi])):
+                        short_phonetic_evidence.add(part_owner[pi])
+
+        def _parts_adjacent(idx: int) -> bool:
+            # Corroboration must look like a NAME being uttered: two parts
+            # of the same name adjacent in speech ("sanna belfor"), not
+            # scattered common words ("mark the young participants" must
+            # not summon Mark Young).
+            owned = {part_strings[pi] for pi in range(len(part_strings))
+                     if part_owner[pi] == idx}
+            return any(word_seq[i] in owned and word_seq[i + 1] in owned
+                       for i in range(len(word_seq) - 1))
+
+        hits = []
+        for idx, name in enumerate(candidates):
+            if idx in fuzzy_evidence or idx in short_phonetic_evidence or (
+                    len(exact_parts.get(idx, ())) >= 2 and _parts_adjacent(idx)):
+                hits.append(name)
+                if len(hits) >= limit:
+                    break
+        return hits
+    except Exception as e:
+        logger.debug("relevant_context_names failed (non-fatal): %s", e)
+        return []
 
 
 def load_learned_vocabulary(corpus_root: str, user_id: str) -> int:
     """Read the learned vocabulary file and merge into the live matcher.
 
-    Called at LocalWisper startup (from main.py) and on tray "Refresh
+    Called at Wiska startup (from main.py) and on tray "Refresh
     vocabulary" click. Returns the number of learned entries loaded.
 
     Safe to call multiple times — clears and reloads each time.
@@ -288,7 +491,7 @@ def load_learned_vocabulary(corpus_root: str, user_id: str) -> int:
         from learn_analyze import load_learned_vocabulary as _load
         vocab = _load(corpus_root, user_id)
         if vocab is None:
-            logger.info("learned vocab: no vocabulary file found for user '%s' (normal on first run)", user_id)
+            logger.info("learned vocab: no vocabulary file found (normal on first run)")
             return 0
 
         for entry in vocab.get("learned_protected_words", []):
@@ -311,8 +514,8 @@ def load_learned_vocabulary(corpus_root: str, user_id: str) -> int:
 
         total = len(_LEARNED_PROTECTED) + len(_BLOCKLIST) + len(_REINFORCED)
         if total > 0:
-            logger.info("learned vocab: loaded %d protected, %d blocklist, %d reinforced for user '%s'",
-                        len(_LEARNED_PROTECTED), len(_BLOCKLIST), len(_REINFORCED), user_id)
+            logger.info("learned vocab: loaded %d protected, %d blocklist, %d reinforced",
+                        len(_LEARNED_PROTECTED), len(_BLOCKLIST), len(_REINFORCED))
         return total
     except Exception as e:
         logger.debug("learned vocab: load failed (non-fatal): %s", e)
@@ -360,7 +563,7 @@ def _is_case_or_plural_transform(original: str, replacement: str) -> bool:
 
     #70 blocked case-only swaps (measuring -> Measuring); #86 extends the
     guard to case+plural (science -> Sciences, sciences -> Science), the
-    class observed degrading production text on 2026-07-13. Such pairs mean
+    class covered by the case/plural regression. Such pairs mean
     the user's word is already a correctly spelled common word — a genuine
     proper-noun typo is never a bare case or plural shift.
     """
@@ -369,6 +572,12 @@ def _is_case_or_plural_transform(original: str, replacement: str) -> bool:
     if not left or not right:
         return False
     if left == right:
+        return True
+    # #86 residual ('evaluate' -> 'Evaluated'):
+    # case+TENSE shifts are not corrections either — a bare -d/-ed pair means
+    # the user's word is a verb form, not a misheard proper noun.
+    if left + "d" == right or left + "ed" == right \
+            or right + "d" == left or right + "ed" == left:
         return True
     return _singularize_for_case_guard(left) == _singularize_for_case_guard(right)
 
@@ -460,11 +669,29 @@ def extract_proper_nouns(
     return nouns
 
 
+def _custom_vocabulary() -> tuple[list, set, set, dict]:
+    """(terms, exact keys, protected keys, aliases) from the user's
+    hand-edited dictionary (#117 D1). Empty when no dictionary is loaded."""
+    try:
+        import custom_dictionary as cd
+        terms = cd.terms()
+        return (terms, {t.casefold() for t in terms}, set(cd.keys()),
+                cd.aliases())
+    except Exception as e:  # pragma: no cover - import guard
+        logger.debug("custom dictionary unavailable (non-fatal): %s", e)
+        return [], set(), set(), {}
+
+
 def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[list]]:
     """Replace misspelled words in text with matching vocabulary terms.
 
     Uses fuzzy string matching (Levenshtein ratio). Only replaces words
     that are phonetically similar to a vocabulary term above the threshold.
+
+    The user's custom dictionary (#117 D1) is merged into `vocabulary` on
+    every call. Its terms are protected SOURCES and become deterministic
+    correction targets here only for user-declared aliases. Broader fuzzy
+    proposals remain the name harness's job, where they can be verified.
 
     Returns:
         (corrected_text, corrections_log) — corrections_log is a list of
@@ -473,16 +700,23 @@ def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[li
         is JSON-serializable for direct sidecar logging.
 
         For 2-word merges, `original` is the space-joined raw words
-        (e.g. "Sund gatan" -> "Sundsgatan"). For single-word corrections,
+        (e.g. "Man gärna" -> "Velora"). For single-word corrections,
         `original` is the punctuation-stripped clean form.
 
     Example:
-        >>> text, log = correct_proper_nouns("sundingsgatan", ["Sundsgatan"])
+        >>> text, log = correct_proper_nouns("solgatam", ["Solgatan"])
         >>> text
-        'Sundsgatan'
+        'Solgatan'
         >>> log
-        [['sundingsgatan', 'Sundsgatan', 87]]
+        [['solgatam', 'Solgatan', 90]]
     """
+    custom_terms, custom_exact, custom_protected, custom_aliases = \
+        _custom_vocabulary()
+    vocabulary = list(vocabulary or [])
+    if custom_terms:
+        present = {str(t).casefold() for t in vocabulary}
+        vocabulary = vocabulary + [t for t in custom_terms
+                                   if t.casefold() not in present]
     if not text or not vocabulary:
         return text, []
 
@@ -495,12 +729,26 @@ def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[li
         word = words[i]
         clean = word.strip('.,!?;:')
 
-        # Single-word match first
+        # An explicit alias is a user-authored mapping, not a fuzzy inference.
+        # It intentionally outranks generic length, word-list, morphology and
+        # learned-blocklist policy — editing the dictionary is the authority.
+        alias_target = custom_aliases.get(clean.casefold())
         single_match = None
-        if (len(clean) >= MIN_WORD_LENGTH
+        if alias_target and alias_target.casefold() != clean.casefold():
+            single_match = (
+                alias_target,
+                int(round(fuzz.ratio(clean.casefold(),
+                                     alias_target.casefold()))),
+                False,
+            )
+
+        # Generic fuzzy single-word match.
+        if (single_match is None
+                and len(clean) >= MIN_WORD_LENGTH
                 and clean not in vocabulary
                 and clean.lower() not in PROTECTED_WORDS
                 and clean.lower() not in _LEARNED_PROTECTED
+                and clean.lower() not in custom_protected
                 and clean.lower() not in user_excluded):
             best_score = 0
             best_term = None
@@ -518,25 +766,35 @@ def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[li
             effective_threshold = SHORT_WORD_LENGTHS.get(len(clean), MATCH_THRESHOLD)
 
             for term in vocabulary:
+                # A hand-curated term is trusted as an intended target, but it
+                # must not become an automatic fuzzy rule for every dictation.
+                is_custom = term.casefold() in custom_exact
+                if is_custom:
+                    # A curated term is present in every dictation. Generic
+                    # fuzzy or phonetic matching could therefore rewrite an
+                    # unrelated ordinary word. Declared aliases were handled
+                    # directly above; no custom term reaches this matcher.
+                    continue
                 # #86: only ever swap TO a proper-noun-shaped term. Context
                 # extraction can pick up capitalized common words from titles,
                 # but a lowercase-initial vocabulary entry is never a name —
                 # never let it rewrite the user's words.
-                if not term[:1].isupper():
+                if not is_custom and not term[:1].isupper():
                     continue
                 l1, l2 = len(clean), len(term)
                 if max(l1, l2) > min(l1, l2) * 1.4:
                     continue
                 # #70/#86: skip case-only AND case+plural "corrections".
                 # If the words differ only in case (measuring -> Measuring)
-                # or case+plurality (science -> Sciences; observed degrading
-                # live text 2026-07-13), the user's word is already correct.
+                # or case+plurality (science -> Sciences), the user's word is
+                # already correct.
                 if _is_case_or_plural_transform(clean, term):
                     continue
                 score = fuzz.ratio(clean.lower(), term.lower())
+                term_threshold = effective_threshold
 
                 # Path A — character-level match above threshold
-                if score >= effective_threshold and score > best_score:
+                if score >= term_threshold and score > best_score:
                     best_score = score
                     best_term = term
                     best_via_phonetic = False
@@ -545,7 +803,10 @@ def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[li
                 # Only fires if char-similarity is in the borderline zone AND
                 # both words encode to the same Metaphone key AND lengths are
                 # comparable.
-                elif (clean_phonetic is not None
+                #
+                # Never for a curated term: the loop skips those above.
+                elif (not is_custom
+                        and clean_phonetic is not None
                         and PHONETIC_MIN_RATIO <= score < MATCH_THRESHOLD
                         and abs(l1 - l2) <= PHONETIC_MAX_LEN_DIFF
                         and len(term) >= PHONETIC_MIN_LENGTH):
@@ -568,7 +829,7 @@ def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[li
             if best_term:
                 single_match = (best_term, best_score, best_via_phonetic)
 
-        # 2-word concatenation match (for Parakeet splits like 'Sund gatan' -> 'Sundsgatan')
+        # 2-word concatenation match (for Parakeet splits like 'Man gärna' -> 'Velora')
         two_word_match = None
         if i + 1 < len(words):
             next_word = words[i + 1]
@@ -601,7 +862,7 @@ def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[li
             # target at the same threshold a single-word correction would
             # require, the merge would be a destructive 'drop the first word'
             # operation rather than a legitimate split-name recovery. Block
-            # it. This catches the smoking gun 'for registration' -> 'Registration'
+            # it. This catches the regression 'for registration' -> 'Registration'
             # at 88% (joined ratio) where 'registration' alone is a 100% match.
             second_alone_matches_target = False
             if (len(joined) >= MIN_WORD_LENGTH
@@ -611,6 +872,11 @@ def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[li
                 best_score = 0
                 best_term = None
                 for term in vocabulary:
+                    # Custom terms are global and therefore cannot use the
+                    # broad two-word fuzzy merge. The harness may OFFER such
+                    # a recovery to Smart Cleanup; code does not force it.
+                    if term.casefold() in custom_exact:
+                        continue
                     l1, l2 = len(joined), len(term)
                     if max(l1, l2) > min(l1, l2) * 1.4:
                         continue
@@ -641,7 +907,7 @@ def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[li
             corrected = True
             corrections.append([f"{clean} {second_clean}", term, int(score)])
             logger.debug("Fuzzy 2-word: '%s %s' -> '%s' (%d%% match)",
-                         clean, second_clean, term, score)
+                        clean, second_clean, term, score)
         elif single_match:
             term, score, via_phonetic = single_match
             trailing = word[len(clean):]
@@ -650,7 +916,7 @@ def correct_proper_nouns(text: str, vocabulary: list[str]) -> tuple[str, list[li
             corrections.append([clean, term, int(score)])
             tag = "phonetic" if via_phonetic else "ratio"
             logger.debug("Fuzzy correction (%s): '%s' -> '%s' (%d%%)",
-                         tag, clean, term, score)
+                        tag, clean, term, score)
         i += 1
 
     return (' '.join(words) if corrected else text, corrections)

@@ -20,7 +20,7 @@ def _make_fake_dictation(tmpdir: Path, *, audio_bytes: int = 4096,
                          sidecar_bytes: int = 2048) -> Path:
     """Drop a fake audio WAV and sidecar JSON in tmpdir. Returns WAV path.
     Pass sidecar_bytes=-1 to skip writing the sidecar entirely."""
-    wav = tmpdir / "2026-04-15T16-50-00.wav"
+    wav = tmpdir / "2030-01-02T10-00-00.wav"
     wav.write_bytes(b"RIFF" + b"\x00" * (audio_bytes - 4))
     if sidecar_bytes >= 0:
         sidecar = wav.with_suffix(".json")

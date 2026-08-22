@@ -5,7 +5,7 @@
 
 # Wiska
 
-Local-first voice dictation for Windows, from the Swedish *viska*, to whisper. Hold CapsLock, speak, release — the text appears in any app. Speech recognition runs entirely on your machine: no cloud, no account, no subscription.
+Local-first voice dictation for Windows, from the Swedish *viska*, to whisper. Hold CapsLock, speak, release — the text appears in any app. Speech recognition runs entirely on your machine. Optional text cleanup can run locally or through a provider you choose; it is off by default.
 
 Built on [NVIDIA Parakeet TDT](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) for transcription (~36x realtime on CPU) and [Gemma 4](https://deepmind.google/models/gemma/gemma-4/) for smart editing. Fork of [savbell/whisper-writer](https://github.com/savbell/whisper-writer).
 
@@ -15,8 +15,10 @@ Built on [NVIDIA Parakeet TDT](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v
 - **Parakeet TDT 0.6B v3** — 10x faster than Whisper with equal or better accuracy
 - **Always-on microphone** — 0.5s pre-roll buffer captures speech from before you press the key
 - **Mode system** — dictation, email, notes, code — switchable via system tray
-- **AI post-processing** — optional grammar cleanup via local Gemma 4 or Claude API
-- **Custom vocabulary** — bias recognition toward your names, terms, abbreviations
+- **AI post-processing** — optional cleanup via local Gemma, tool-disabled Claude CLI, Ollama, Anthropic, or an OpenAI-compatible endpoint
+- **Name-safety harness** — SENSE → ALIGN → CLEAN → VERIFY prevents a cleanup model from silently rewriting names
+- **Custom dictionary** — a user-owned JSON file for exact spellings and explicit aliases
+- **Recipient-aware corrections** — verified Outlook To: names can be offered as tightly bounded spelling evidence
 - **File transcription** — drag-and-drop audio files for Markdown transcripts with timestamps
 - **Multilingual** — English, Swedish, Arabic (voice commands + filler removal for all three)
 - **System-wide** — works in any app (Outlook, Word, PowerShell, browsers, IDEs)
@@ -28,7 +30,7 @@ Built on [NVIDIA Parakeet TDT](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v
 - **Python 3.12** ([download](https://www.python.org/downloads/))
 - **Git** ([download](https://git-scm.com/downloads))
 - ~2 GB RAM for the dictation models (Parakeet ~600 MB; Whisper ~500 MB for file transcription); the optional local cleanup model (Gemma E4B Q4, ~5 GB download) wants 8 GB+ RAM
-- ~6 GB disk for models (auto-downloaded on first use)
+- ~2 GB disk for the core environment and speech model; optional local cleanup adds ~5 GB
 - A microphone
 
 ## Installation
@@ -37,7 +39,7 @@ Built on [NVIDIA Parakeet TDT](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v
 
 ```bash
 git clone https://github.com/adeldaoud/wiska.git
-cd Wiska
+cd wiska
 ```
 
 ### 2. Create a virtual environment
@@ -54,11 +56,17 @@ Put the venv **outside** the repo folder — a venv inside Dropbox/OneDrive thra
 
 ```bash
 C:\Users\YOUR_USERNAME\venvs\wiska\Scripts\pip install -U pip setuptools wheel
-C:\Users\YOUR_USERNAME\venvs\wiska\Scripts\pip install -r requirements-py312.txt
-C:\Users\YOUR_USERNAME\venvs\wiska\Scripts\pip install "onnx-asr[hub]" llama-cpp-python
+C:\Users\YOUR_USERNAME\venvs\wiska\Scripts\pip install .
 ```
 
-`llama-cpp-python` compiles from C++ source on first install (~5-10 minutes). This is normal.
+Optional local cleanup is off by default. Install it only if you plan to enable it:
+
+```bash
+C:\Users\YOUR_USERNAME\venvs\wiska\Scripts\pip install ".[local-cleanup]"
+```
+
+File transcription and the Explorer context menu also require an FFmpeg executable on
+`PATH`; use a Windows build linked from [ffmpeg.org](https://ffmpeg.org/download.html).
 
 ### 4. Configure
 
@@ -100,9 +108,8 @@ CapsLock is fully suppressed while the app is running — it will never toggle c
 
 ### Smart Edit (Shift+CapsLock)
 
-> **Status: currently disabled.** Smart Edit is being rebuilt on a faster
-> post-processing tier and is a no-op in this release (a tray notice appears if you
-> try). The description below is the intended behavior when it returns.
+Smart Edit is available when Smart Cleanup is enabled with the `local` provider.
+If the provider is unavailable or times out, the selected text is left unchanged.
 
 Select text in any app, then hold **Shift+CapsLock** and speak an editing instruction:
 
@@ -113,7 +120,7 @@ Select text in any app, then hold **Shift+CapsLock** and speak an editing instru
 - *"fix the grammar"*
 - *"rewrite as an email"*
 
-Release the key — the selected text is replaced with Gemma 4's edited version (~3-5s).
+Release the key — the selected text is replaced with the provider's edited version.
 
 Any natural language instruction works.
 
@@ -143,8 +150,8 @@ Key settings:
 | `model_options.local.model` | `small` | Whisper model for file transcription |
 | `model_options.common.vocabulary` | `""` | Comma-separated custom terms |
 | `ai_processing.enabled` | `false` | Enable Smart Cleanup post-processing |
-| `ai_processing.provider` | `local` | `claude_cli` (recommended), `local`, `ollama`, `anthropic` |
-| `ai_processing.always_clean` | `true` | Always run cleanup (set `true` on fast machines) |
+| `ai_processing.provider` | `local` | `local`, `claude_cli`, `ollama`, `anthropic`, `openai_compatible` |
+| `ai_processing.always_clean` | `true` | Run cleanup on every dictation |
 | `ai_processing.claude_cli_model` | `haiku` | Claude model: `haiku` (fast) or `sonnet` (smarter) |
 | `language_options.primary` | `en` | Primary dictation language |
 
@@ -176,22 +183,23 @@ YOU RELEASE CAPSLOCK
 │     Output: raw transcription
 │     Speed:  ~0.14s for 5s of audio (36x realtime on CPU)
 │
-├─ 4. FUZZY MATCHER (no model, ~1ms)
-│     Compares each word against context proper nouns (rapidfuzz + Metaphone)
-│     Checks: 210+ static PROTECTED_WORDS
-│             + learned vocabulary from the cross-machine corpus (opt-in)
-│             + short-word threshold (90% for 4-letter words)
+├─ 4. SENSE + ALIGN (no model)
+│     Collects bounded name evidence from the current window, custom dictionary,
+│     and a press-time-verified Outlook recipient list. Deterministic fixes are
+│     occurrence-scoped; ordinary EN/SV words are protected by a 17,977-word lexicon.
 │
-├─ 5. GEMMA E4B Q4 ← text cleanup model (optional, Smart Cleanup toggle)
+├─ 5. CLEAN (optional Smart Cleanup provider)
 │     Removes fillers, fixes grammar, applies detected style (formal/casual)
-│     Safety wrapper rejects output if language flips or proper noun lost
 │
-├─ 6. FORMATTING (no model)
+├─ 6. VERIFY (no model)
+│     Rejects language/content drift and reverts unlicensed name changes or reuse
+│
+├─ 7. FORMATTING (no model)
 │     Voice commands ("new line" → \n), auto-capitalization
 │
-├─ 7. PASTE into focused app (Ctrl+V)
+├─ 8. PASTE into focused app (Ctrl+V)
 │
-└─ 8. CORPUS LOGGING (background)
+└─ 9. CORPUS LOGGING (background)
       Audio WAV + metadata sidecar → local corpus (opt-in, off by default)
       If Outlook send: outcome classification + learned vocabulary events
 ```
@@ -224,6 +232,8 @@ YOU RELEASE CAPSLOCK
 | `src/transcription/parakeet_backend.py` | NVIDIA Parakeet TDT via onnx-asr |
 | `src/transcription/whisper_backend.py` | faster-whisper for file transcription + Arabic |
 | `src/postprocessing/ai_processor.py` | Gemma 4 / Claude / OpenAI-compatible LLM |
+| `src/name_harness.py` | Name-evidence alignment and post-model verification |
+| `src/custom_dictionary.py` | Read-only user dictionary and explicit aliases |
 | `src/modes.py` | Mode system (dictation, email, notes, code) |
 | `src/formatting/processor.py` | Voice commands, filler removal (EN/SV/AR) |
 | `src/input_simulation.py` | Clipboard paste into focused window |
@@ -245,7 +255,7 @@ All models auto-download from HuggingFace on first use. Cache location: `~/.cach
 **To install on a new machine**, you need:
 1. This repo (`git clone`)
 2. Python 3.12
-3. `pip install -r requirements-py312.txt` + `onnx-asr[hub]` + `llama-cpp-python`
+3. `pip install .`
 4. Your `src/config.yaml` (copy from old machine, or configure fresh)
 
 Models re-download automatically. The venv must be recreated per machine.
@@ -256,7 +266,7 @@ Wiska's mic is **always-on by design**, and the tray icon tells you exactly what
 
 **What the always-on mic actually captures.** The microphone feeds a **0.5-second ring buffer** in RAM that's continuously overwritten. At any moment, the buffer holds only the last half-second of audio — everything older is discarded the instant a new frame arrives. This exists so the *first word* of your dictation isn't lost: when you press CapsLock, the ring buffer's last 0.5s is prepended to the recording, so speech that started slightly *before* the key press still lands in the transcript. Without this design, every dictation would eat its first ~200ms.
 
-**What gets persisted.** By default: no audio and no transcript content. Audio is processed in memory and discarded. A rotating diagnostic log (`logs/`) records events and timings, but transcript text and email subjects appear in it only if you raise the log level to DEBUG yourself. Two explicit debug/measurement opt-ins exist and are both off by default: `logging_options.save_audio` (keeps recordings locally for troubleshooting) and the corpus feature described below. If you enable the optional corpus feature (`corpus_options.enabled`, default `false`), audio captured between press and release is written as WAV files with metadata sidecars (transcript, timestamps, quality metrics) to a local folder you configure (default `~/wiska-corpus`), so the app can measure its own accuracy for you. A second opt-in feature (`capture_sent_emails`, default `false`) additionally stores the text of emails you send from Outlook, to compare transcripts against what you actually sent — enable it only if you understand it stores your email text locally. There is no telemetry. Speech recognition never touches the network. One nuance for honesty's sake: the optional AI text-cleanup tier can be configured to use a cloud API (e.g. Claude), in which case transcript TEXT (never audio) is sent to that provider — this is off by default and clearly marked in settings.
+**What gets persisted.** By default: no audio and no transcript content. Audio is processed in memory and discarded. A rotating diagnostic log (`logs/wiska.log`) records events, timings, and character counts; transcript text and name details appear only if you explicitly raise the log level to DEBUG. Two debug/measurement opt-ins are off by default: `logging_options.save_audio` (keeps recordings locally for troubleshooting) and the corpus feature described below. If you enable the optional corpus feature (`corpus_options.enabled`, default `false`), audio captured between press and release is written as WAV files with metadata sidecars (transcript, timestamps, quality metrics) to a local folder you configure (default `~/wiska-corpus`). A second opt-in (`capture_sent_emails`, default `false`) stores the text and addressing metadata of emails you send from Outlook to compare transcripts with what you actually sent. If you put the corpus in Dropbox, OneDrive, or another synchronized folder, that provider receives those files. API or Hugging Face tokens entered in Settings are stored locally in gitignored plaintext configuration files; prefer environment variables on shared computers. There is no telemetry. Model files download on first use; after that, speech recognition runs locally, and Wiska never uploads audio. If you deliberately enable a nonlocal cleanup provider, it receives the transcript plus sanitized proposed name substitutions derived from the active-window or Outlook context. Smart Edit is available only with the local cleanup provider, so selected text and spoken edit instructions are not sent to a nonlocal provider. Wiska never sends audio to cleanup providers. The Claude CLI cleanup subprocess is launched without tools, custom settings, hooks, plugins, skills, MCP servers, browser access, or project-directory access.
 
 **The three visible mic states.** The tray icon shows a colored dot indicating live capture state:
 
@@ -278,39 +288,52 @@ Uncheck "Pause microphone" to resume. Takes ~200ms to re-open the stream.
 
 **Coexistence with Zoom, Teams, Meet.** Windows shared-mode audio allows multiple apps to read the mic simultaneously. Wiska and Zoom can both be active at once with no conflict — each app gets its own copy of the audio stream. If a pro-audio app requests WASAPI exclusive mode (rare), Wiska silently loses the stream; pausing Wiska releases it cleanly.
 
-**Power impact.** The ring buffer is ~16 KB of RAM rewritten 33× per second. Parakeet and Gemma stay loaded but idle between dictations (no GPU/CPU activity). Measured battery impact on a typical laptop: under 2% extra drain per hour when idle, negligible vs. a Zoom call or Chrome with 10 tabs. Pause the mic during long meetings if you want the privacy indicator off anyway.
+**Power impact.** The ring buffer is ~16 KB of RAM rewritten 33 times per second. Parakeet stays loaded but idle between dictations; optional Gemma loads only after local cleanup is enabled and then stays idle between uses. Actual battery impact depends on the microphone driver, hardware, and dictation frequency. Pause the mic when you want the privacy indicator off or want to minimize background power use.
 
 ## Testing & CI
 
 ![tests](https://github.com/adeldaoud/wiska/actions/workflows/tests.yml/badge.svg)
 
-**Unit tests (fast, no audio, no Outlook needed).** The suite covers metrics, corpus logging, fuzzy matching, Outlook parsing, cleanup safety, audio quality, capture integrity, request correlation, and shell-command safety. Run it with:
+**Unit tests (fast, no audio, no Outlook needed).** The suite covers metrics, corpus logging, name alignment and verification, recipient-tier safety, custom dictionaries, context capture, cleanup providers, audio integrity, version provenance, privacy defaults, and shell-command safety. The exact script list is the one in `.github/workflows/tests.yml`.
 
-```bash
-pytest tests/benchmark/unit_tests/
-```
+**GitHub Actions CI.** Every push to `main` or `master` and every pull request triggers `.github/workflows/tests.yml`, which runs the same unit scripts on a clean `windows-latest` VM with Python 3.12. Results appear at [github.com/adeldaoud/wiska/actions](https://github.com/adeldaoud/wiska/actions).
 
-**GitHub Actions CI.** Every push to `main` and every pull request triggers `.github/workflows/tests.yml`, which runs the same unit suite on a clean `windows-latest` VM with Python 3.12. Results appear at [github.com/adeldaoud/wiska/actions](https://github.com/adeldaoud/wiska/actions). Typical run: ~1–2 minutes.
-
-CI does **not** run the full ASR benchmark — that requires audio fixtures and model downloads. See `tests/benchmark/BENCHMARK.md` for manual benchmark reproduction.
+CI does **not** run model benchmarks — those require separately obtained audio fixtures and large model downloads.
 
 **Single-instance guard.** Wiska binds `127.0.0.1:17459` at startup. If the port is taken, a tray balloon appears and the second instance exits. This prevents hotkey conflicts and duplicate Outlook capture when `run.py` is launched more than once.
+
+## Version provenance
+
+Wiska derives the displayed version from `git describe --tags --always --dirty`.
+The tray, log, and optional corpus records therefore carry the exact release tag and
+commit instead of a manually maintained label. A packaged copy without `.git` falls
+back to the release version declared in `src/version_info.py`.
+
+### Compatibility after the rename
+
+Wiska was previously named LocalWisper. The application, commands, package metadata,
+icons, log filename, and context-menu entry now use Wiska. Two old identifiers remain
+deliberately for non-destructive upgrades: existing optional corpus records may contain
+the `localwisper_version` field, and the installer removes the old
+`TranscribeWithLocalWisper` registry entry. New records also write `wiska_version`.
+An old `codex_spark` cleanup selection is migrated to disabled local cleanup because
+the tool-capable Codex provider is not part of the public release. The old version
+field is compatibility data, not the current product name.
 
 ## Known issues
 
 See [GitHub Issues](https://github.com/adeldaoud/wiska/issues) for the full tracker.
 
 - `import torch` must come before `import PyQt5` on Windows — Qt DLLs shadow torch's c10.dll ([WinError 1114]). Already handled in `main.py`.
-- `requirements.txt` (original) is UTF-16 encoded and unusable. Use `requirements-py312.txt`.
 - CapsLock LED may stay in its previous state after the app exits. Toggle CapsLock once manually to reset.
 
 ## Roadmap
 
-Development continues in a private working repository; this public mirror receives
-audited releases. Current priorities, in rough order:
+Development happens separately; this public mirror receives reviewed release
+snapshots. Current priorities, in rough order:
 
-- Re-enable the AI cleanup tier and Smart Edit under a hard latency budget (the paste
-  must never wait on a language model)
+- Put Smart Cleanup and Smart Edit behind a hard latency budget so paste never waits
+  indefinitely on a language model
 - Streaming transcription: recognize speech during the recording, so releasing the key
   feels instant even for long dictations
 - Smart snippets, a custom-dictionary UI, and a visual overhaul
@@ -321,15 +344,14 @@ Wiska exists because of the projects it stands on:
 
 - [savbell/whisper-writer](https://github.com/savbell/whisper-writer) — the original project this is forked from (GPL-3.0); see [NOTICE](NOTICE)
 - [NVIDIA Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) — the transcription model (CC-BY-4.0)
-- [onnx-asr](https://github.com/istupakov/onnx-asr) — lightweight ONNX wrapper for Parakeet (Apache-2.0)
-- [Google Gemma](https://deepmind.google/models/gemma/) — optional local LLM for smart editing (Gemma Terms of Use)
+- [onnx-asr](https://github.com/istupakov/onnx-asr) — lightweight ONNX wrapper for Parakeet (MIT)
+- [Google Gemma 4 E4B](https://ai.google.dev/gemma/docs/core/model_card_4) — optional local LLM for smart editing (Apache-2.0)
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — Whisper backend for file transcription (MIT)
 - [pyannote.audio](https://github.com/pyannote/pyannote-audio) — optional speaker diarization (MIT; gated models)
-- [FLEURS](https://huggingface.co/datasets/google/fleurs) — benchmark fixture text (CC-BY-4.0, Conneau et al. 2022)
 
-The complete library-by-library inventory with licenses is in
+The direct library-by-library inventory with licenses is in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 
-This project is licensed under the GNU General Public License. See the [LICENSE](LICENSE) file for details.
+This project is licensed under the GNU General Public License v3.0 only. See the [LICENSE](LICENSE) file for details.

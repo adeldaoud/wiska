@@ -9,7 +9,17 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, 'w')
 
-import torch  # must be imported before PyQt5 on Windows — otherwise Qt5 DLLs shadow torch's c10.dll
+# Load native inference runtimes before PyQt5. On Windows, Qt's bundled DLLs
+# can otherwise shadow ONNX Runtime's dependencies and make the default
+# Parakeet backend fail with a DLL initialization error.
+import onnxruntime  # noqa: F401
+
+# If the optional diarization extra is installed, load torch before PyQt5 for
+# the same reason: Qt's DLLs can shadow torch's c10.dll on Windows.
+try:
+    import torch  # noqa: F401
+except ImportError:
+    torch = None
 
 import ctypes
 import ctypes.wintypes
@@ -37,14 +47,16 @@ from transcription import create_backend
 from input_simulation import InputSimulator
 from utils import ConfigManager, build_shell_argv
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_WISKA_ICON = os.path.join(_REPO_ROOT, 'assets', 'wiska-logo.png')
 
 def _detect_context_in_background(target_hwnd) -> Future:
     """#80: run context detection on a short-lived DAEMON thread.
 
     Daemon because a hung Outlook COM call must never block interpreter
-    exit (design review), and per-dictation because a hung read may only
-    delay its own dictation, never queue behind a shared worker. The
+    exit, and per-dictation because a hung read may only delay its own
+    dictation, never queue behind a shared worker. The
     press-time HWND is passed so detection reads the window the user was
     actually dictating into, not whatever is foreground when the thread
     runs. COM is initialized inside the Outlook read path itself; the
@@ -205,7 +217,7 @@ class KeyHook:
         runs the handler on the next event-loop turn, after this callback
         has already returned. Deferral latency is instrumented: audio
         pre-roll covers 500 ms, so a busier event loop than that would
-        lose early speech (design review) — we want to know.
+        lose early speech, so long deferrals are logged.
         """
         t0 = time.perf_counter()
 
@@ -221,8 +233,7 @@ class KeyHook:
             QTimer.singleShot(0, _run)
         except Exception as e:
             # No Qt event loop: DROP rather than run inline — inline work in
-            # the hook procedure is the exact failure mode #80 removes
-            # (design review).
+            # the hook procedure is the exact failure mode this path removes.
             logger.error("hook handler dropped — cannot defer (%s)", e)
 
     def _hook_cb(self, nCode, wParam, lParam):
@@ -295,11 +306,11 @@ class FileTranscriptionThread(QThread):
 # Main application
 # ---------------------------------------------------------------------------
 
-class WhisperWriterApp(QObject):
+class WiskaApp(QObject):
     def __init__(self):
         super().__init__()
         self.app = QApplication(sys.argv)
-        self.app.setWindowIcon(QIcon(os.path.join('assets', 'wiska-logo.png')))
+        self.app.setWindowIcon(QIcon(_WISKA_ICON))
         self.is_transcribing_file = False
         self._hotkey_registered = False
         self._hotkey_filter = None
@@ -310,7 +321,19 @@ class WhisperWriterApp(QObject):
         self._setup_logging()
         ConfigManager.initialize()
         log_level = ConfigManager.get_config_value('logging_options', 'level') or 'INFO'
-        logging.getLogger("localwisper").setLevel(getattr(logging, log_level, logging.INFO))
+        logging.getLogger("wiska").setLevel(getattr(logging, log_level, logging.INFO))
+
+        # First line of every session's log: exactly which code is running (#113).
+        # get_version() is the ONE git subprocess the synchronous startup path
+        # is allowed to block on (<= 3 s worst case) — the tray needs this value
+        # anyway. Branch and SHA are resolved later, off the main thread, by
+        # _record_version_provenance(). Guarded: a version lookup must never be
+        # able to kill a headless pythonw launch.
+        try:
+            from version_info import get_version
+            logger.info("Wiska %s", get_version())
+        except Exception as e:
+            logger.debug("version banner failed (non-fatal): %s", e)
 
         self.settings_window = SettingsWindow()
         self.settings_window.settings_closed.connect(self.on_settings_closed)
@@ -332,10 +355,10 @@ class WhisperWriterApp(QObject):
     def _setup_logging(self):
         log_dir = os.path.join(os.path.dirname(__file__), '..', 'logs')
         os.makedirs(log_dir, exist_ok=True)
-        lg = logging.getLogger("localwisper")
+        lg = logging.getLogger("wiska")
         lg.setLevel(logging.INFO)
         handler = RotatingFileHandler(
-            os.path.join(log_dir, "localwisper.log"),
+            os.path.join(log_dir, "wiska.log"),
             maxBytes=10 * 1024 * 1024, backupCount=3,
         )
         fmt = logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s')
@@ -387,20 +410,25 @@ class WhisperWriterApp(QObject):
 
         self.result_thread = None
 
-        # Pre-load the local LLM only when provider is 'local' (#67).
-        # Saves ~2.5 GB RAM and 2-5s startup when using claude_cli/ollama.
-        # Smart Edit will lazy-load Gemma on first Shift+CapsLock use if needed.
-        from postprocessing.ai_processor import AIProcessor
-        provider = (ConfigManager.get_config_value('ai_processing', 'provider') or 'local')
-        if provider == 'local':
+        # Pre-load the local LLM only when cleanup is explicitly enabled and
+        # its provider is local. Fresh installs must not download this optional model.
+        from postprocessing.ai_processor import AIProcessor, should_preload_local_model
+        ai_config = ConfigManager.get_config_section('ai_processing') or {}
+        provider = ai_config.get('provider', 'local')
+        ai_enabled = bool(ai_config.get('enabled', False))
+        if should_preload_local_model(ai_config):
             AIProcessor.preload()
         else:
-            logger.info("Skipping Gemma preload (provider=%s, not local)", provider)
+            logger.info("Skipping Gemma preload (cleanup_enabled=%s, provider=%s)",
+                        ai_enabled, provider)
 
+        # Session prewarms below are gated on the enabled flag: with Smart
+        # Cleanup off, spawning an authenticated cloud session at startup
+        # would be an un-opted-in network call.
         # Pre-warm the persistent Claude CLI session if provider is claude_cli (#61)
         # — eats the 10-25s bootstrap in the background so the first user dictation
         # gets ~2-4s cleanup instead of 15s+.
-        if provider == 'claude_cli':
+        if provider == 'claude_cli' and ai_enabled:
             import threading as _t
             def _prewarm():
                 try:
@@ -411,13 +439,13 @@ class WhisperWriterApp(QObject):
                     logger.debug("claude_cli prewarm failed (non-fatal): %s", e)
             _t.Thread(target=_prewarm, name="claude_cli_prewarm", daemon=True).start()
 
-        # Phase 3+4 (#43): consolidate learned vocabulary from the Dropbox-synced
+        # Phase 3+4 (#43): consolidate learned vocabulary from the configured
         # corpus, then load it into the fuzzy matcher. Happens at startup,
         # takes ~1-2s even on a large corpus. The event logger (Phase 2)
         # appends new data during use; this reload picks it all up.
         try:
             corpus_cfg = ConfigManager.get_config_section('corpus_options') or {}
-            if corpus_cfg.get('enabled', True):
+            if corpus_cfg.get('enabled', False):
                 _corpus_root = corpus_cfg.get('path', '~/wiska-corpus')
                 _user_id = corpus_cfg.get('user_id', 'unknown')
                 from learn_analyze import consolidate
@@ -430,13 +458,61 @@ class WhisperWriterApp(QObject):
         except Exception as e:
             logger.debug("learned vocabulary startup: %s (non-fatal)", e)
 
+        # Custom dictionary (#117 D1): the ONE vocabulary file the user owns.
+        # Read-only here and everywhere — no recompute path may ever write it,
+        # unlike learned/ (rewritten just above) and vocabulary/outlook-*.json
+        # (rewritten by onboarding below). Missing file is normal and silent.
+        try:
+            corpus_cfg = ConfigManager.get_config_section('corpus_options') or {}
+            if corpus_cfg.get('enabled', False):
+                from custom_dictionary import load_custom_dictionary
+                load_custom_dictionary(
+                    corpus_cfg.get('path', '~/wiska-corpus'),
+                    corpus_cfg.get('user_id', 'unknown'))
+        except Exception as e:
+            logger.debug("custom dictionary startup: %s (non-fatal)", e)
+
+        # Name harness (#117): warm it off the hot path. Importing the module
+        # is NOT enough — the first rapidfuzz.process.cdist call costs ~95 ms
+        # on its own (numpy dispatch tables), so the warm-up runs a real
+        # generate_candidates() pass on a dummy input. After this the
+        # dictation path measures ~1.5 ms.
+        try:
+            import threading as _nh
+
+            def _warm_name_harness():
+                try:
+                    from name_harness import generate_candidates
+                    generate_candidates("warmup zevrinn exampletonn althys",
+                                        ["Zevrin", "Exampleton"], {"warmup"})
+                except Exception as exc:
+                    logger.debug("name harness warm-up: %s (non-fatal)", exc)
+
+            _nh.Thread(target=_warm_name_harness, name="name_harness_warm",
+                       daemon=True).start()
+        except Exception as e:
+            logger.debug("name harness warm-up: %s (non-fatal)", e)
+
+        # Corpus retention (#88/#108): OFF by default — purges contexts/
+        # email snapshots only when corpus_options.context_retention_days
+        # is explicitly set > 0 (deletion is strict opt-in). Background
+        # daemon thread — never on the startup or
+        # dictation path (the #98 lesson). Counts are logged; content never.
+        try:
+            import threading as _rt
+            from corpus_retention import run_startup_purge as _retention_purge
+            _rt.Thread(target=_retention_purge, name="corpus_retention",
+                       daemon=True).start()
+        except Exception as e:
+            logger.debug("corpus retention startup: %s (non-fatal)", e)
+
         # Vocabulary onboarding (#56): on first run (or if vocabulary file is
         # missing), scan Outlook Contacts + Sent Items to learn the user's
-        # proper nouns. Runs once, takes ~10-20s, saves to Dropbox corpus.
+        # proper nouns. Runs once, takes ~10-20s, and saves to the configured corpus.
         # Subsequent startups skip this (file already exists).
         try:
             corpus_cfg = ConfigManager.get_config_section('corpus_options') or {}
-            if corpus_cfg.get('enabled', True):
+            if corpus_cfg.get('enabled', False):
                 _corpus_root = corpus_cfg.get('path', '~/wiska-corpus')
                 from pathlib import Path as _P
                 import socket as _sock
@@ -452,22 +528,38 @@ class WhisperWriterApp(QObject):
                     logger.info("Vocabulary file is %.0f hours old, refreshing from Outlook", age_h)
 
                 if needs_scan:
-                    try:
-                        from vocabulary_onboarding import scan_outlook_contacts, scan_outlook_sent_items, build_vocabulary, save_vocabulary
-                        contacts = scan_outlook_contacts()
-                        sent_data = scan_outlook_sent_items(months=6, max_items=500)
-                        vocabulary = build_vocabulary(contacts, sent_data)
-                        save_vocabulary(vocabulary, vocab_file)
-                        logger.info("Vocabulary onboarding complete: %d people, %d terms",
-                                    len(vocabulary["people"]), len(vocabulary["terms"]))
-                    except Exception as e:
-                        logger.info("Vocabulary onboarding skipped: %s (will retry next startup)", e)
+                    # The scan must not run on the main thread: it can walk
+                    # multiple Outlook stores over COM and may launch Outlook.
+                    # Keep startup responsive and load contact tokens after
+                    # the background scan saves its result.
+                    def _vocab_onboarding_bg(vocab_path=vocab_file, corpus_root=_corpus_root):
+                        try:
+                            from vocabulary_onboarding import scan_outlook_contacts, build_vocabulary, save_vocabulary
+                            contacts = scan_outlook_contacts()
+                            vocabulary = build_vocabulary(contacts)
+                            save_vocabulary(vocabulary, vocab_path)
+                            logger.info("Vocabulary onboarding complete: %d people, %d terms",
+                                        len(vocabulary["people"]), len(vocabulary["terms"]))
+                        except Exception as e:
+                            # Onboarding failure is actionable and must remain
+                            # visible at the default logging level.
+                            logger.warning("Vocabulary onboarding failed: %s (will retry next startup)", e)
+                        try:
+                            from vocabulary_matcher import load_contact_tokens as _load_ct
+                            _load_ct(corpus_root)
+                        except Exception as e:
+                            logger.debug("contact-token load after scan: %s (non-fatal)", e)
+
+                    import threading as _thr
+                    _thr.Thread(target=_vocab_onboarding_bg,
+                                name="vocab_onboarding", daemon=True).start()
 
                 # Issue #79: feed the persisted contact list to the proper-noun
                 # extractor so single capitalized words from window titles /
                 # Obsidian / shell paths don't leak in as fake proper nouns.
                 # Falls back silently to legacy COMMON_CAPS-only mode when the
-                # Outlook scan hasn't produced a file yet.
+                # Outlook scan hasn't produced a file yet (the background scan
+                # above reloads tokens itself when it finishes).
                 try:
                     from vocabulary_matcher import load_contact_tokens as _load_ct
                     _load_ct(_corpus_root)
@@ -484,7 +576,7 @@ class WhisperWriterApp(QObject):
         )
 
         # Register system-wide hotkey
-        activation_key = ConfigManager.get_config_value('recording_options', 'activation_key') or 'ctrl+f9'
+        activation_key = ConfigManager.get_config_value('recording_options', 'activation_key') or 'capslock'
         modifiers_raw, self._hotkey_vk = parse_hotkey_combo(activation_key)
         recording_mode = ConfigManager.get_config_value('recording_options', 'recording_mode') or 'hold_to_record'
 
@@ -563,7 +655,7 @@ class WhisperWriterApp(QObject):
 
         mode = self.mode_manager.get_active()
         ConfigManager.console_print(
-            f'LocalWisper ready. Hotkey: {activation_key} | Mode: {mode.name} | '
+            f'Wiska ready. Hotkey: {activation_key} | Mode: {mode.name} | '
             f'Recording: {recording_mode}'
         )
 
@@ -572,7 +664,7 @@ class WhisperWriterApp(QObject):
     # ------------------------------------------------------------------
     # The mic is always-on by design (0.5s pre-roll ring buffer eliminates
     # start-of-speech latency). That means the Windows 11 mic-in-use
-    # privacy indicator stays ON permanently while LocalWisper runs — which
+    # privacy indicator stays ON permanently while Wiska runs — which
     # looks identical to a malicious app eavesdropping. To let the user
     # SEE actual capture state at a glance, we overlay a colored dot on
     # the tray icon and rewrite the tooltip:
@@ -585,17 +677,17 @@ class WhisperWriterApp(QObject):
         "paused":    "#95a5a6",  # gray
     }
     _MIC_STATE_TOOLTIPS = {
-        "preroll":   "LocalWisper: mic live (pre-roll buffer only — nothing saved)",
-        "capturing": "LocalWisper: capturing dictation",
-        "paused":    "LocalWisper: mic paused (right-click to resume)",
+        "preroll":   "Wiska: mic live (pre-roll buffer only — nothing saved)",
+        "capturing": "Wiska: capturing dictation",
+        "paused":    "Wiska: mic paused (right-click to resume)",
     }
 
     def _make_state_icon(self, state: str) -> 'QIcon':
         """Overlay a colored status dot on the base logo for the given state."""
         from PyQt5.QtGui import QPixmap, QPainter, QColor, QBrush, QPen
-        base = QPixmap(os.path.join('assets', 'wiska-logo.png'))
+        base = QPixmap(_WISKA_ICON)
         if base.isNull():
-            return QIcon(os.path.join('assets', 'wiska-logo.png'))
+            return QIcon(_WISKA_ICON)
         pm = QPixmap(base)  # copy so we don't paint on the cached asset
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.Antialiasing)
@@ -620,22 +712,33 @@ class WhisperWriterApp(QObject):
             return
         self._mic_state = state
         try:
-            from corpus_logger import LOCALWISPER_VERSION
+            from version_info import get_version
             self.tray_icon.setIcon(self._make_state_icon(state))
+            # get_version() already carries its own "v" prefix (#113).
             self.tray_icon.setToolTip(
-                f"LocalWisper v{LOCALWISPER_VERSION}\n{self._MIC_STATE_TOOLTIPS[state]}"
+                f"Wiska {get_version()}\n{self._MIC_STATE_TOOLTIPS[state]}"
             )
         except Exception as e:
             logger.debug("tray state update failed: %s", e)
 
     def create_tray_icon(self):
-        self.tray_icon = QSystemTrayIcon(QIcon(os.path.join('assets', 'wiska-logo.png')), self.app)
+        self.tray_icon = QSystemTrayIcon(QIcon(_WISKA_ICON), self.app)
         self._mic_state = "preroll"  # default at startup
         tray_menu = QMenu()
 
-        # Version label at the top of the menu — non-clickable, just informational
-        from corpus_logger import LOCALWISPER_VERSION
-        version_action = QAction(f'LocalWisper v{LOCALWISPER_VERSION}', self.app)
+        # Version label at the top of the menu — non-clickable, just informational.
+        # Git-derived (#113); the string already starts with "v".
+        # Guarded like every other version call site: a failed import is NOT
+        # cached in sys.modules, so an unimportable version_info would sail past
+        # the guarded startup banner and then raise HERE, inside __init__ —
+        # killing a pythonw launch with no console to show the traceback.
+        try:
+            from version_info import get_version
+            version_label = f'Wiska {get_version()}'
+        except Exception as e:
+            logger.debug("version label failed (non-fatal): %s", e)
+            version_label = 'Wiska'
+        version_action = QAction(version_label, self.app)
         version_action.setEnabled(False)  # grayed out, not clickable
         tray_menu.addAction(version_action)
         tray_menu.addSeparator()
@@ -694,7 +797,7 @@ class WhisperWriterApp(QObject):
         # Resume re-opens the stream. Tied to _set_mic_state so the tray
         # icon reflects the new state immediately.
         # Phase 4 (#43): on-demand vocabulary refresh without restarting.
-        refresh_vocab_action = QAction("Refresh learned vocabulary", self.app)
+        refresh_vocab_action = QAction("Refresh vocabulary", self.app)
         refresh_vocab_action.triggered.connect(self._on_refresh_vocabulary)
         tray_menu.addAction(refresh_vocab_action)
 
@@ -750,16 +853,18 @@ class WhisperWriterApp(QObject):
                     break
             attached = is_attached()
             msg = "Outlook monitor reattached" if attached else "Outlook not running — will retry every 60s"
-            self.tray_icon.showMessage("LocalWisper", msg, msecs=2500)
+            self.tray_icon.showMessage("Wiska", msg, msecs=2500)
             self._refresh_outlook_status_label()
         except Exception as e:
             logger.error("force reattach failed: %s", e)
 
     def _on_refresh_vocabulary(self):
-        """Tray-menu callback: re-consolidate learned vocabulary mid-session.
+        """Tray-menu callback: re-read the vocabulary mid-session.
 
-        Reads all correction events from all machines, recomputes the
-        vocabulary file, and reloads it into the live matcher. Takes ~1-2s.
+        Two halves. The learned file is RECOMPUTED from all correction
+        events across machines (~1-2s), and the user's custom dictionary
+        (#117 D1) is RE-READ — never recomputed, so hand-editing the JSON
+        and clicking here is the whole edit loop, no restart.
         """
         try:
             corpus_cfg = ConfigManager.get_config_section('corpus_options') or {}
@@ -770,16 +875,23 @@ class WhisperWriterApp(QObject):
             vocab = consolidate(_P(_corpus_root).expanduser().resolve(), _user_id)
             from vocabulary_matcher import load_learned_vocabulary as _load_lv
             n = _load_lv(_corpus_root, _user_id)
+            n_custom = 0
+            try:
+                from custom_dictionary import load_custom_dictionary
+                n_custom = load_custom_dictionary(_corpus_root, _user_id)
+            except Exception as e:
+                logger.warning("custom dictionary refresh failed: %s", e)
             n_prot = len(vocab.get("learned_protected_words", []))
             n_block = len(vocab.get("blocklist_pairs", []))
             n_reinf = len(vocab.get("reinforced_vocabulary", []))
             msg = (f"Vocabulary refreshed from {vocab.get('computed_from_n_events', 0)} events: "
-                   f"{n_prot} protected, {n_reinf} reinforced, {n_block} blocklist pairs.")
-            self.tray_icon.showMessage("LocalWisper", msg,
+                   f"{n_prot} protected, {n_reinf} reinforced, {n_block} blocklist pairs; "
+                   f"{n_custom} custom-dictionary terms.")
+            self.tray_icon.showMessage("Wiska", msg,
                                        QSystemTrayIcon.Information, msecs=4000)
         except Exception as e:
             logger.error("vocabulary refresh failed: %s", e)
-            self.tray_icon.showMessage("LocalWisper",
+            self.tray_icon.showMessage("Wiska",
                                        f"Vocabulary refresh failed: {e}",
                                        QSystemTrayIcon.Warning, msecs=4000)
 
@@ -800,7 +912,7 @@ class WhisperWriterApp(QObject):
                 if ok:
                     self._set_mic_state("paused")
                     self.tray_icon.showMessage(
-                        "LocalWisper", "Microphone paused. Windows will show the "
+                        "Wiska", "Microphone paused. Windows will show the "
                         "mic indicator turning off within a few seconds.",
                         QSystemTrayIcon.Information, msecs=3000)
                     logger.info("mic paused by user")
@@ -809,14 +921,14 @@ class WhisperWriterApp(QObject):
                     self._pause_action.setChecked(False)
                     self._pause_action.blockSignals(False)
                     self.tray_icon.showMessage(
-                        "LocalWisper", "Failed to pause microphone. Check logs.",
+                        "Wiska", "Failed to pause microphone. Check logs.",
                         QSystemTrayIcon.Warning, msecs=3000)
             else:
                 ok = self.audio_capture.resume()
                 if ok:
                     self._set_mic_state("preroll")
                     self.tray_icon.showMessage(
-                        "LocalWisper", "Microphone resumed. Dictation is ready.",
+                        "Wiska", "Microphone resumed. Dictation is ready.",
                         QSystemTrayIcon.Information, msecs=2500)
                     logger.info("mic resumed by user")
                 else:
@@ -825,7 +937,7 @@ class WhisperWriterApp(QObject):
                     self._pause_action.setChecked(True)
                     self._pause_action.blockSignals(False)
                     self.tray_icon.showMessage(
-                        "LocalWisper", "Failed to resume microphone. Another app "
+                        "Wiska", "Failed to resume microphone. Another app "
                         "may have claimed it in exclusive mode. Check logs.",
                         QSystemTrayIcon.Warning, msecs=4000)
         except Exception as e:
@@ -839,7 +951,7 @@ class WhisperWriterApp(QObject):
             state = "ON" if checked else "OFF"
             logger.info("Smart Cleanup toggled %s by user", state)
             try:
-                self.tray_icon.showMessage("LocalWisper", f"Smart Cleanup: {state}", msecs=1500)
+                self.tray_icon.showMessage("Wiska", f"Smart Cleanup: {state}", msecs=1500)
             except Exception:
                 pass
         except Exception as e:
@@ -854,7 +966,7 @@ class WhisperWriterApp(QObject):
         self.mode_manager.set_active(name)
         for action in self._mode_action_group.actions():
             action.setChecked(action.text() == name)
-        self.tray_icon.showMessage("LocalWisper", f"Mode: {name}", msecs=1500)
+        self.tray_icon.showMessage("Wiska", f"Mode: {name}", msecs=1500)
 
     def cleanup(self):
         if self._hotkey_registered:
@@ -873,7 +985,6 @@ class WhisperWriterApp(QObject):
             _ClaudeCliSession.shutdown()
         except Exception:
             pass
-
     def exit_app(self):
         self.cleanup()
         QApplication.quit()
@@ -884,7 +995,7 @@ class WhisperWriterApp(QObject):
         QProcess.startDetached(sys.executable, sys.argv)
 
     def on_settings_closed(self):
-        if not os.path.exists(os.path.join('src', 'config.yaml')):
+        if not ConfigManager.config_file_exists():
             QMessageBox.information(
                 self.settings_window, 'Using Default Values',
                 'Settings closed without saving. Default values are being used.',
@@ -908,7 +1019,7 @@ class WhisperWriterApp(QObject):
             return
         VK_CAPITAL = 0x14
         caps_on = bool(ctypes.windll.user32.GetKeyState(VK_CAPITAL) & 1)
-        # Note (design review): third-party software toggling caps would
+        # Third-party software toggling caps would
         # also trip this. With CapsLock as the dictation hotkey that toggle
         # is unwanted anyway, so one reinstall + force-off per 10 s cycle is
         # the desired outcome, not a false positive; it cannot loop because
@@ -946,7 +1057,7 @@ class WhisperWriterApp(QObject):
         if getattr(self.audio_capture, 'is_paused', False):
             try:
                 self.tray_icon.showMessage(
-                    "LocalWisper", "Microphone is paused. Right-click the tray "
+                    "Wiska", "Microphone is paused. Right-click the tray "
                     "icon and uncheck 'Pause microphone' to dictate.",
                     QSystemTrayIcon.Warning, msecs=3500)
             except Exception:
@@ -980,16 +1091,15 @@ class WhisperWriterApp(QObject):
         if self.result_thread and self.result_thread.isRunning():
             return
 
-        # #80/#75: while Smart Edit is paused, skip the clipboard round-trip
-        # (synthetic Ctrl+C + 150 ms sleep) that used to run for a feature
-        # that then no-ops anyway. Remove this gate when #85 re-enables
-        # Smart Edit on the direct-API tier.
-        from result_thread import _SMART_EDIT_ENABLED
-        if not _SMART_EDIT_ENABLED:
+        # #80/#75: when Smart Edit is unavailable, skip the clipboard
+        # round-trip (synthetic Ctrl+C + 150 ms sleep) for a feature that
+        # would then no-op anyway. Smart Edit is live on the local provider.
+        from result_thread import smart_edit_available
+        if not smart_edit_available():
             try:
                 self.tray_icon.showMessage(
-                    "LocalWisper",
-                    "Smart Edit is paused in this release; it returns in a future version.",
+                    "Wiska",
+                    "Smart Edit needs Smart Cleanup enabled with the local provider.",
                     QSystemTrayIcon.Information, msecs=3000)
             except Exception:
                 pass
@@ -1020,10 +1130,26 @@ class WhisperWriterApp(QObject):
         if self._edit_selected_text == old_clipboard:
             self._edit_selected_text = ""
 
+        # #75 safety regression: with no captured selection, proceeding would run
+        # the NORMAL dictation branch and paste the spoken INSTRUCTION as
+        # text. Abort before recording starts. (Capture fails when nothing
+        # is selected, the app blocks Ctrl+C, or the selection happens to
+        # equal the clipboard — the change-detection above cannot tell.)
+        if not self._edit_selected_text.strip():
+            try:
+                self.tray_icon.showMessage(
+                    "Wiska",
+                    "Smart Edit: no text captured. Select text first, then "
+                    "hold Shift+CapsLock and speak the instruction.",
+                    QSystemTrayIcon.Warning, msecs=3500)
+            except Exception:
+                pass
+            return
+
         if getattr(self.audio_capture, 'is_paused', False):
             try:
                 self.tray_icon.showMessage(
-                    "LocalWisper", "Microphone is paused. Right-click the tray "
+                    "Wiska", "Microphone is paused. Right-click the tray "
                     "icon and uncheck 'Pause microphone' to dictate.",
                     QSystemTrayIcon.Warning, msecs=3500)
             except Exception:
@@ -1082,7 +1208,29 @@ class WhisperWriterApp(QObject):
         self.result_thread.resultSignal.connect(self.on_transcription_complete)
         self.result_thread.audioQualitySignal.connect(self.on_audio_quality_warning)
         self.result_thread.captureIssueSignal.connect(self.on_capture_issue)
+        self.result_thread.cleanupHealthSignal.connect(self.on_cleanup_health)
         self.result_thread.start()
+
+    def on_cleanup_health(self, event: str, detail: str):
+        """#96: user-visible Smart Cleanup health. 'verified' = first accepted
+        cleanup of the session (positive proof the model ran); 'failing' =
+        repeated silent failures while enabled (text pasting raw). Each shows
+        at most once per app run."""
+        try:
+            if event == "verified":
+                self.tray_icon.showMessage(
+                    "Wiska — Smart Cleanup verified",
+                    f"The cleanup model is running ({detail}).",
+                    QSystemTrayIcon.Information, msecs=4000)
+            elif event == "failing":
+                self.tray_icon.showMessage(
+                    "Wiska — Smart Cleanup NOT working",
+                    f"Cleanup is enabled but the model is not responding "
+                    f"({detail}). Dictations are pasting raw. "
+                    f"Check Settings → AI processing.",
+                    QSystemTrayIcon.Warning, msecs=8000)
+        except Exception:
+            pass
 
     def on_capture_issue(self, issues_csv: str):
         """Tray balloon when per-dictation integrity check finds problems.
@@ -1096,7 +1244,7 @@ class WhisperWriterApp(QObject):
                 # Most severe: the raw recording didn't survive. Corpus is
                 # useless without it. Surface as Critical.
                 msg = f"Dictation audio missing or truncated: {issues_csv}. Check logs."
-                self.tray_icon.showMessage("LocalWisper", msg,
+                self.tray_icon.showMessage("Wiska", msg,
                                            QSystemTrayIcon.Critical, msecs=6000)
             elif 'sidecar_not_written' in issues_csv or 'sidecar_tiny' in issues_csv:
                 # Audio survived, metadata sidecar didn't. The WAV is still
@@ -1104,32 +1252,30 @@ class WhisperWriterApp(QObject):
                 # for this dictation — can't benchmark it later.
                 msg = (f"Dictation audio saved, but metadata sidecar failed: "
                        f"{issues_csv}. Audio file is recoverable; metadata for "
-                       f"this dictation is lost. Check Dropbox sync + disk space.")
-                self.tray_icon.showMessage("LocalWisper", msg,
+                       f"this dictation is lost. Check the configured corpus "
+                       f"folder and free disk space.")
+                self.tray_icon.showMessage("Wiska", msg,
                                            QSystemTrayIcon.Critical, msecs=6000)
             elif 'outlook_context_empty' in issues_csv:
                 msg = ("Dictation saved, but no Outlook email context was captured. "
                        "The send monitor has been reattached — next dictation should work.")
-                self.tray_icon.showMessage("LocalWisper", msg,
+                self.tray_icon.showMessage("Wiska", msg,
                                            QSystemTrayIcon.Warning, msecs=5000)
         except Exception:
             pass
 
     def on_audio_quality_warning(self, quality: str, rms_dbfs: float):
-        """Show a tray balloon ONLY for very_quiet dictations (issue #36).
+        """Warn only when the classifier reports a very-quiet recording.
 
-        Originally fired for 'quiet' too, which was annoying — a typical
-        laptop built-in mic sits at -45 to -50 dBFS even when ASR
-        transcribes perfectly. The 'quiet' label still gets logged and
-        written to the sidecar for offline analysis, but no longer pops
-        a tray balloon. Only 'very_quiet' (below -55 dBFS) is loud enough
-        about real ASR risk to warrant interrupting the user.
+        The less severe ``quiet`` state remains available to diagnostics and
+        the optional sidecar without interrupting the user. ``very_quiet`` is
+        the configured user-visible warning boundary.
         """
         if quality != 'very_quiet':
             return  # 'quiet' is sidecar-only, no balloon
-        title = "LocalWisper — mic too quiet"
+        title = "Wiska — mic too quiet"
         msg = (f"Last dictation: {rms_dbfs:.1f} dBFS (very quiet). "
-               "ASR accuracy drops sharply at this level. "
+               "The input level may be too low for reliable transcription. "
                "Boost mic gain in Windows Sound settings, or switch input device.")
         try:
             self.tray_icon.showMessage(title, msg, QSystemTrayIcon.Warning, msecs=5000)
@@ -1162,7 +1308,7 @@ class WhisperWriterApp(QObject):
     def _run_shell_command(self, text: str):
         # #80: prefer the mode the ResultThread actually transcribed with
         # (late-adopted from background context) — the tray's active mode is
-        # no longer auto-switched on the hotkey path (design review).
+        # no longer auto-switched on the hotkey path.
         mode = getattr(self.result_thread, 'mode', None) or self.mode_manager.get_active()
         if mode and mode.shell_command:
             # #93: never interpolate dictated text into a shell string —
@@ -1184,7 +1330,7 @@ class WhisperWriterApp(QObject):
         if not file_path:
             return
         if self.is_transcribing_file:
-            QMessageBox.information(None, "LocalWisper", "A file transcription is already in progress.")
+            QMessageBox.information(None, "Wiska", "A file transcription is already in progress.")
             return
         self.is_transcribing_file = True
         self._run_file_transcription(file_path)
@@ -1226,25 +1372,62 @@ class WhisperWriterApp(QObject):
 
     def _on_file_complete(self, output_path):
         self.is_transcribing_file = False
-        self.tray_icon.setToolTip("LocalWisper")
-        self.tray_icon.showMessage("LocalWisper", f"Transcription saved to {output_path}")
+        self.tray_icon.setToolTip("Wiska")
+        self.tray_icon.showMessage("Wiska", f"Transcription saved to {output_path}")
 
     def _on_file_error(self, error_msg):
         self.is_transcribing_file = False
-        self.tray_icon.setToolTip("LocalWisper")
-        self.tray_icon.showMessage("LocalWisper", f"Error: {error_msg}", QSystemTrayIcon.Critical)
+        self.tray_icon.setToolTip("Wiska")
+        self.tray_icon.showMessage("Wiska", f"Error: {error_msg}", QSystemTrayIcon.Critical)
+
+    def _record_version_provenance(self):
+        """Background: log branch/SHA and refresh the corpus machine entry (#113).
+
+        Everything here is deliberately off the main thread: it costs a second
+        git subprocess, imports corpus_logger (which pulls psutil/onnxruntime
+        via _gather_machine_info), and touches a user-configured corpus path.
+        None of that may delay the tray icon. Use the same daemon-thread
+        pattern as the corpus retention purge above.
+        """
+        try:
+            from version_info import get_version, get_git_branch, get_git_sha
+            logger.info("Wiska %s on %s (%s)", get_version(), get_git_branch(),
+                        (get_git_sha() or "unknown")[:7])
+        except Exception as e:
+            logger.debug("version provenance log failed (non-fatal): %s", e)
+
+        try:
+            corpus_cfg = ConfigManager.get_config_section('corpus_options') or {}
+            if not corpus_cfg.get('enabled', False):
+                return
+            corpus_path = corpus_cfg.get('path', '~/wiska-corpus')
+            # register_machine() refuses to create the root — an absent path
+            # means the default is wrong for this machine, not that a corpus
+            # should be conjured there.
+            from corpus_logger import register_machine
+            register_machine(corpus_path)
+        except Exception as e:
+            logger.debug("corpus: machine registration skipped: %s", e)
 
     def run(self):
+        # Refresh this machine's version provenance in the corpus (#113) so an
+        # idle machine still advertises the code it is actually running.
+        try:
+            threading.Thread(target=self._record_version_provenance,
+                             name="version_provenance", daemon=True).start()
+        except Exception as e:
+            logger.debug("corpus: version provenance thread not started: %s", e)
+
         # Start Outlook send-event monitor for corpus telemetry (non-fatal if fails)
         try:
             corpus_cfg = ConfigManager.get_config_section('corpus_options') or {}
-            if corpus_cfg.get('enabled', True) and corpus_cfg.get('capture_sent_emails', True):
+            if corpus_cfg.get('enabled', False) and corpus_cfg.get('capture_sent_emails', False):
                 from outlook_send_monitor import start_monitor, set_state_change_callback
                 corpus_path = corpus_cfg.get('path', '~/wiska-corpus')
                 start_monitor(corpus_path)
                 # Surface monitor state changes as tray balloons (#39 follow-up)
                 set_state_change_callback(self._on_outlook_state_change)
-                logger.info("corpus: Outlook send monitor started (root=%s)", corpus_path)
+                logger.info("corpus: Outlook send monitor started")
         except Exception as e:
             logger.info("corpus: send monitor not started: %s", e)
 
@@ -1260,12 +1443,12 @@ class WhisperWriterApp(QObject):
             try:
                 if attached:
                     self.tray_icon.showMessage(
-                        "LocalWisper",
+                        "Wiska",
                         "Outlook send monitor reattached — sent emails will be captured again.",
                         QSystemTrayIcon.Information, msecs=4000)
                 else:
                     self.tray_icon.showMessage(
-                        "LocalWisper",
+                        "Wiska",
                         "Outlook send monitor detached (Outlook closed?). Auto-reconnect every 60s. "
                         "Right-click tray to force reconnect.",
                         QSystemTrayIcon.Warning, msecs=5000)
@@ -1275,10 +1458,10 @@ class WhisperWriterApp(QObject):
 
 
 def _acquire_single_instance_lock():
-    """Prevent multiple LocalWisper instances from running simultaneously.
+    """Prevent multiple Wiska instances from running simultaneously.
 
     Binds a TCP socket to 127.0.0.1:17459. If that port is already bound,
-    another LocalWisper is already running — show a tray balloon via a
+    another Wiska is already running — show a tray balloon via a
     minimal QApplication (so the user SEES the refusal) and exit.
 
     The socket is OS-managed: it's released automatically when this process
@@ -1296,16 +1479,16 @@ def _acquire_single_instance_lock():
         _SINGLE_INSTANCE_SOCK.listen(1)
         return True
     except OSError:
-        # Another LocalWisper is already running.
+        # Another Wiska is already running.
         try:
             from PyQt5.QtWidgets import QApplication, QSystemTrayIcon
             from PyQt5.QtGui import QIcon
             _app = QApplication.instance() or QApplication(sys.argv)
-            tray = QSystemTrayIcon(QIcon(os.path.join('assets', 'wiska-logo.png')))
+            tray = QSystemTrayIcon(QIcon(_WISKA_ICON))
             tray.show()
             tray.showMessage(
-                "LocalWisper already running",
-                "Another LocalWisper instance is active. Click its tray icon "
+                "Wiska already running",
+                "Another Wiska instance is active. Click its tray icon "
                 "(↑ in the tray area) to access it. This process will now exit.",
                 QSystemTrayIcon.Warning, 6000,
             )
@@ -1314,12 +1497,12 @@ def _acquire_single_instance_lock():
             QTimer.singleShot(6500, _app.quit)
             _app.exec_()
         except Exception:
-            print("LocalWisper is already running (port 17459 busy). Exiting.",
+            print("Wiska is already running (port 17459 busy). Exiting.",
                   file=sys.stderr)
         sys.exit(0)
 
 
 if __name__ == '__main__':
     _acquire_single_instance_lock()
-    app = WhisperWriterApp()
+    app = WiskaApp()
     app.run()

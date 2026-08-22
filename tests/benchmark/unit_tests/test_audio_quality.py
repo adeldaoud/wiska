@@ -3,12 +3,11 @@
 Verifies the classify_audio_quality function that maps RMS dBFS into
 coarse labels for the corpus sidecar and the tray-warning trigger.
 
-Thresholds (loosened 2026-04-15 after false-positive on a laptop mic
-that produced perfect Parakeet transcriptions at -47 dBFS):
+Thresholds (chosen conservatively to avoid false positives on built-in mics):
   - Normal user dictation:  > -48 dBFS
   - Threshold 'quiet':      < -48 dBFS  (raise mic gain — ASR still works)
   - Threshold 'very_quiet': < -55 dBFS  (ASR reliability genuinely drops)
-  - Built-in laptop mic at -47 dBFS:    'normal' (was wrongly 'quiet')
+  - Representative -47 dBFS input:      'normal'
 
 Run: python tests/benchmark/unit_tests/test_audio_quality.py
 """
@@ -26,8 +25,7 @@ def test_normal_loudness_is_normal():
     assert classify_audio_quality(-25.0) == "normal"
     assert classify_audio_quality(-30.0) == "normal"
     assert classify_audio_quality(-35.0) == "normal"
-    # Regression: real laptop mic at -47 dBFS transcribed perfectly via
-    # Parakeet. Must not be flagged 'quiet'.
+    # A synthetic value just above the quiet threshold must remain normal.
     assert classify_audio_quality(-47.0) == "normal"
     assert classify_audio_quality(-47.9) == "normal"
 

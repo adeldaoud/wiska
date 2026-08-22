@@ -131,7 +131,7 @@ dmypy.json
 # Configuration files
 config.yaml
 
-# LocalWisper additions
+# Wiska additions
 models/
 logs/
 output/
@@ -139,20 +139,3 @@ src/config.yaml
 
 # uiautomation stray log
 @AutomationLog.txt
-requirements-utf8.txt
-
-# Benchmark audio fixtures (regeneratable via tests/benchmark/fetch_fleurs_100.py).
-# 100 FLEURS clips per language ≈ 67 MB — too big for git.
-tests/benchmark/fixtures/audio/fleurs/
-tests/benchmark/cache/
-
-# Per-host speed-test output (regenerable via tests/benchmark/issue_74_speed_test.py)
-tests/benchmark/issue_74_results.json
-
-# Cleanup-latency benchmark (P1-1): samples contain real dictation text (privacy),
-# results are per-host and regenerable via scripts/bench_cleanup/bench.py
-scripts/bench_cleanup/samples.json
-scripts/bench_cleanup/results-*.md
-scripts/bench_cleanup/results-*.json
-# Agent worktrees (Claude/Codex sessions)
-.claude/

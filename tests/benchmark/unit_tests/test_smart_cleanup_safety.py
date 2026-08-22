@@ -39,10 +39,10 @@ def test_accepted_when_swedish_stays_swedish():
 
 
 def test_accepted_when_proper_nouns_preserved():
-    raw = "Luna Bar är bra"
-    cleanup = "Luna Bar är bra."
+    raw = "Velora är bra"
+    cleanup = "Velora är bra."
     text, accepted, reason = _validate_cleanup(
-        raw, cleanup, expected_lang="sv", proper_nouns=["Luna Bar", "Sundsgatan"]
+        raw, cleanup, expected_lang="sv", proper_nouns=["Velora", "Solgatan"]
     )
     assert accepted
     assert text == cleanup
@@ -52,8 +52,8 @@ def test_accepted_when_proper_nouns_preserved():
 
 def test_rejected_when_swedish_translated_to_english():
     """The original Gemma bug — must catch this."""
-    raw = "Jag tänkte att vi ska träffas imorgon på Sundsgatan"
-    cleanup = "I was thinking we could meet tomorrow on Sund Street"
+    raw = "Jag tänkte att vi ska träffas imorgon på Solgatan"
+    cleanup = "I was thinking we could meet tomorrow on Odin Street"
     text, accepted, reason = _validate_cleanup(raw, cleanup, expected_lang="sv", proper_nouns=[])
     assert not accepted, "the Gemma-translates-Swedish bug must be caught"
     assert reason == "rejected_language_flip"
@@ -82,10 +82,10 @@ def test_rejected_when_length_explodes():
 
 
 def test_rejected_when_proper_noun_lost():
-    raw = "Luna Bar har bra mat och Stellan Ek kommer också"
+    raw = "Velora har bra mat och Toren kommer också"
     cleanup = "The restaurant has good food and he will come"  # nouns dropped
     text, accepted, reason = _validate_cleanup(
-        raw, cleanup, expected_lang="en", proper_nouns=["Luna Bar", "Stellan Ek"]
+        raw, cleanup, expected_lang="en", proper_nouns=["Velora", "Toren"]
     )
     # NOTE: multiple guards can fire — language flip (raw=sv, cleanup=en, but
     # expected_lang is set to "en" here so no flip), proper-noun loss, and
@@ -99,10 +99,10 @@ def test_rejected_when_proper_noun_lost():
 
 def test_rejected_when_proper_noun_lost_no_language_flip():
     """Pure proper-noun-loss case (same language)."""
-    raw = "Luna Bar är bra och Stellan Ek kommer också"
+    raw = "Velora är bra och Toren kommer också"
     cleanup = "Restaurangen är bra och han kommer"  # both nouns dropped, still Swedish
     text, accepted, reason = _validate_cleanup(
-        raw, cleanup, expected_lang="sv", proper_nouns=["Luna Bar", "Stellan Ek"]
+        raw, cleanup, expected_lang="sv", proper_nouns=["Velora", "Toren"]
     )
     assert not accepted
     assert reason == "rejected_lost_proper_noun"
@@ -147,10 +147,10 @@ def test_no_proper_nouns_required_when_list_empty():
 def test_proper_noun_not_in_input_doesnt_block():
     """If a proper noun was in the vocab list but not actually in the input,
     its absence from the cleanup output is fine."""
-    raw = "I think we should meet"  # no Luna Bar mentioned
+    raw = "I think we should meet"  # no Velora mentioned
     cleanup = "I think we should meet."
     text, accepted, reason = _validate_cleanup(
-        raw, cleanup, expected_lang="en", proper_nouns=["Luna Bar"]
+        raw, cleanup, expected_lang="en", proper_nouns=["Velora"]
     )
     assert accepted, f"reason={reason}"
 
@@ -247,21 +247,21 @@ def test_keep_substring_does_not_trigger_shortcut():
 # --- Content-drift detection: catches refusals / hallucinations / off-topic
 #     responses that don't share content with the input ------------------------
 
-def test_rejected_when_haiku_refuses_with_meta_message():
-    """Live bug from 2026-05-18: when dictation reads like an instruction
-    addressed to someone ('I want us to focus on the writing...'), Haiku
-    sometimes treats it as a request directed at itself and outputs a
-    role-refusal. The refusal text doesn't echo the input at all, so it
-    must be rejected. See ai_processor._ClaudeCliSession.SYSTEM_PROMPT."""
+def test_rejected_when_cleanup_model_refuses_with_meta_message():
+    """Fabricated instruction-shaped dictation and refusal regression.
+
+    A cleanup model may mistake dictated instructions for instructions aimed at
+    itself. A refusal that does not echo the dictated content must be rejected.
+    """
     raw = ("I want us to focus on the writing so that we can finish this paper. "
-           "Mikael is having some problems finishing it, so I would like to go "
+           "Lumo is having some problems finishing it, so I would like to go "
            "over piece by piece to consolidate and write it up.")
     cleanup = "Not a dictation cleaning task. I clean speech-to-text only."
     text, accepted, reason = _validate_cleanup(
         raw, cleanup, expected_lang="en", proper_nouns=[]
     )
     assert not accepted, (
-        "Haiku's meta-refusal must be caught — it shares almost no content "
+        "the meta-refusal must be caught — it shares almost no content "
         "with the input"
     )
     assert reason == "rejected_content_drift"
@@ -309,11 +309,11 @@ def test_content_drift_check_skipped_on_short_input():
 
 
 def test_content_drift_uses_case_insensitive_token_match():
-    """Token overlap must ignore case — 'Mikael' in input and 'mikael' in
+    """Token overlap must ignore case — 'Lumo' in input and 'lumo' in
     output should count as a match. Otherwise we'd reject perfectly clean
     cleanups that lowercased the start of a sentence."""
-    raw = "Mikael reviewed the budget and approved the final numbers yesterday"
-    cleanup = "mikael reviewed the budget and approved the final numbers yesterday."
+    raw = "Lumo reviewed the budget and approved the final numbers yesterday"
+    cleanup = "lumo reviewed the budget and approved the final numbers yesterday."
     text, accepted, reason = _validate_cleanup(
         raw, cleanup, expected_lang="en", proper_nouns=[]
     )
@@ -323,8 +323,7 @@ def test_content_drift_uses_case_insensitive_token_match():
 # --- System prompt guardrails (prompt-level root-cause fix) --------------
 
 def test_system_prompt_forbids_refusal_and_addresses_meta_inputs():
-    """The Haiku system prompt must explicitly cover the two failure modes
-    seen in testing:
+    """The Haiku system prompt must explicitly cover two failure modes:
       1. Dictations phrased as questions/instructions ('Can you...',
          'I want us to...') addressed to someone other than the cleanup model
       2. Haiku refusing the task instead of returning the text

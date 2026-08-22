@@ -2,11 +2,11 @@
 
 Of the proper nouns that SHOULD appear in the transcription (from the manifest
 or auto-extracted from reference), what fraction appear correctly in the
-hypothesis? This targets LocalWisper's main pain point: misspelled names.
+hypothesis? This targets Wiska's main pain point: misspelled names.
 
 Match rule: case-insensitive, diacritic-preserving substring match. We deliberately
 allow substring (not whole-word) matching because Swedish inflection adds
-suffixes (e.g. "Sundsgatan" → "Sundsgatans"). Full linguistic analysis is
+suffixes (e.g. "Solgatan" → "Solgatans"). Full linguistic analysis is
 overkill for a PNR proxy.
 """
 

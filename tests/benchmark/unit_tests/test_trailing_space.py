@@ -17,17 +17,17 @@ sys.path.insert(0, str(_HERE.parent.parent.parent / "src"))
 def test_fuzzy_matcher_strips_trailing_space_when_correcting():
     """Document the root cause: confirms split/join drops trailing ws on correction."""
     from vocabulary_matcher import correct_proper_nouns
-    result, _ = correct_proper_nouns("lunna bar är bra ", ["Luna Bar"])
+    result, _ = correct_proper_nouns("veloura är bra ", ["Velora"])
     # Correction triggered — trailing space is dropped
-    assert result.endswith("Luna Bar är bra"), f"got: {result!r}"
+    assert result.endswith("Velora är bra"), f"got: {result!r}"
     assert not result.endswith(" "), f"trailing space not stripped as expected: {result!r}"
 
 
 def test_fuzzy_matcher_preserves_trailing_when_no_correction():
     """When no correction is made, text is returned unchanged."""
     from vocabulary_matcher import correct_proper_nouns
-    result, _ = correct_proper_nouns("jag kommer snart ", ["Luna Bar"])
-    # No match to Luna Bar, text returned as-is
+    result, _ = correct_proper_nouns("jag kommer snart ", ["Velora"])
+    # No match to Velora, text returned as-is
     assert result == "jag kommer snart ", f"got: {result!r}"
 
 
@@ -43,7 +43,7 @@ def test_enforce_trailing_space_helper():
     assert enforce("") == ""                     # don't space the empty string
     # Trailing space on corrected fuzzy output gets restored
     from vocabulary_matcher import correct_proper_nouns
-    raw, _ = correct_proper_nouns("lunna bar är bra ", ["Luna Bar"])
+    raw, _ = correct_proper_nouns("veloura är bra ", ["Velora"])
     assert not raw.endswith(" ")  # confirms the bug
     assert enforce(raw).endswith(" ")  # confirms the fix
 

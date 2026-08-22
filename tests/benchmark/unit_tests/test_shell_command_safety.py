@@ -14,7 +14,7 @@ from utils import build_shell_argv  # noqa: E402
 
 
 def test_metacharacters_stay_inside_one_argument():
-    """The attack from the audit: spoken '&' must not become a command
+    """A spoken '&' must not become a command
     separator."""
     argv = build_shell_argv("notify.exe {text}", "hello & del important", "dictation")
     assert argv == ["notify.exe", "hello & del important"], f"got {argv}"

@@ -12,7 +12,7 @@ import numpy as np
 
 from .base import TranscriptionBackend, TranscriptionResult, TranscriptionSegment
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 MODEL_NAME = "nemo-parakeet-tdt-0.6b-v3"
 
