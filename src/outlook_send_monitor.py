@@ -6,7 +6,7 @@ with the MailItem about to be sent. We read the final body, compare against
 recent dictation pastes to the same conversation, and write a sent_emails/
 record that can be cross-referenced with the contributing dictation sidecars.
 
-This runs in a background thread spawned at LocalWisper startup. All failures
+This runs in a background thread spawned at Wiska startup. All failures
 are caught — if COM events fail, dictation itself is unaffected.
 """
 
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 # In-memory ring buffer of recent pastes — (timestamp, thread_id, pasted_text, sidecar_path)
 _recent_pastes: deque = deque(maxlen=50)
@@ -99,7 +99,6 @@ def _simple_diff_summary(pasted: str, final: str) -> dict:
 
 # Issue #38 — outcome-classification thresholds for a single paste vs. final body.
 # Tuned conservatively; adjust if the labels start looking systematically wrong.
-_OUTCOME_KEPT_VERBATIM = 95   # >= this: kept almost character-for-character
 _OUTCOME_KEPT_EDITED   = 70   # >= this: clearly same content, user edited
 _OUTCOME_KEPT_PARTIAL  = 40   # >= this: at least a chunk survived
 
@@ -154,7 +153,11 @@ def _classify_outcome(pasted: str, user_wrote: str) -> dict:
             "diff_relative_to_match": _simple_diff_summary(pasted, user_wrote),
         }
 
-    if score >= _OUTCOME_KEPT_VERBATIM:
+    # "Verbatim" is an equality claim, not a fuzzy-similarity band. A
+    # one-letter proper-name repair can score 99% in a long dictation while
+    # being exactly the edit this metric exists to reveal (Zeo -> Zio).
+    normalize = lambda value: (value or "").replace("\r\n", "\n").strip()
+    if matched_slice and normalize(pasted) == normalize(matched_slice):
         outcome = "kept_verbatim"
     elif score >= _OUTCOME_KEPT_EDITED:
         outcome = "kept_with_edits"

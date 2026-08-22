@@ -14,8 +14,7 @@ jobs:
     timeout-minutes: 20
 
     steps:
-      # Actions pinned to full commit SHAs (public-release audit #94):
-      # a moving tag is a supply-chain vector on a public repo.
+      # Pin actions to immutable commits so a moving tag cannot change CI code.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python 3.12
@@ -27,13 +26,13 @@ jobs:
 
       - name: Install lightweight deps
         # Only what the unit tests actually need at import time.
-        # Skips torch / pyannote / llama-cpp-python / onnxruntime — those
-        # are heavy and the unit tests stub or mock the code paths that use them.
+        # Skips torch / pyannote / llama-cpp-python. ONNX Runtime is included
+        # because startup must prove its Windows DLL order against PyQt5.
         # webrtcvad-wheels is required because result_thread.py imports webrtcvad
         # at module load time, and several tests import from result_thread.
         run: |
           python -m pip install --upgrade pip
-          pip install PyYAML numpy soundfile rapidfuzz jiwer jellyfish langdetect pynput pyperclip pywin32 uiautomation python-dotenv webrtcvad-wheels sounddevice PyQt5
+          pip install audioplayer==0.6 PyYAML numpy onnxruntime soundfile rapidfuzz jiwer jellyfish langdetect pynput pyperclip pywin32 uiautomation webrtcvad-wheels sounddevice PyQt5
 
       - name: Run unit tests
         shell: bash
@@ -50,10 +49,21 @@ jobs:
                    test_outlook_monitor.py \
                    test_capture_integrity.py \
                    test_context_agent.py \
+                   test_context_capture.py \
                    test_contact_aware_extraction.py \
                    test_claude_cli_correlation.py \
                    test_context_future_adoption.py \
-                   test_shell_command_safety.py; do
+                   test_result_thread.py \
+                   test_cleanup_health.py \
+                   test_context_injection.py \
+                   test_name_harness.py \
+                   test_recipient_tier.py \
+                   test_custom_dictionary.py \
+                   test_contraction_style.py \
+                   test_corpus_retention.py \
+                   test_shell_command_safety.py \
+                   test_version_info.py \
+                   test_wiska_branding.py; do
             echo "=== $f ==="
             python -X utf8 "$f"
           done

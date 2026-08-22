@@ -11,9 +11,9 @@ abstract: >-
   (English and Swedish) running entirely on-device, with context-aware
   proper-noun correction and an opt-in local corpus for self-measurement
   of transcription accuracy.
-license: GPL-3.0
-version: 1.0.0
-date-released: "2026-07-28"
+license: GPL-3.0-only
+version: 1.5.0
+date-released: "2026-08-22"
 keywords:
   - dictation
   - speech recognition

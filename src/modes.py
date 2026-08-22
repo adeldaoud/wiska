@@ -2,7 +2,7 @@ import logging
 from dataclasses import dataclass, field
 from utils import ConfigManager
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 
 @dataclass
@@ -48,7 +48,7 @@ class ModeManager:
     def set_active(self, name: str):
         if name in self._modes:
             self._active = name
-            logger.info("Switched to mode: %s", name)
+            logger.debug("Switched to mode: %s", name)
 
     def list_modes(self) -> list[str]:
         return list(self._modes.keys())

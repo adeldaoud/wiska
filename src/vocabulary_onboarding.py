@@ -6,7 +6,7 @@ file the fuzzy matcher + Parakeet initial_prompt can use.
 Earlier versions also scanned Sent Items (recipients, subjects, body
 capitals). That was dropped: Outlook returns the email's local-part as
 ``Recipient.Name`` when no display name is set, so usernames like
-``annika.b93`` and ``mikael.s82`` ended up as "proper nouns" and got
+``sample829`` and ``sample.name95`` ended up as "proper nouns" and got
 fuzzy-injected into dictations. Per-dictation context already pulls
 recipients live from the active compose window, so the global harvest
 adds noise for no upside.
@@ -24,7 +24,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 
 def _is_clean_name(name: str) -> bool:
@@ -34,14 +34,14 @@ def _is_clean_name(name: str) -> bool:
     name = name.strip()
     if '@' in name:
         return False
-    # Multi-word display names are almost always real (e.g. "Filip Johansson").
+    # Multi-word display names are almost always real (e.g. "Felipe Jordan").
     if ' ' in name:
         return True
-    # Single-token with a digit or a dot → email local-part (annika.b93,
-    # tobyl14, stellan.ek7). Drop.
+    # Single-token with a digit or a dot → email local-part (sample829,
+    # sample.name95). Drop.
     if any(c.isdigit() for c in name) or '.' in name:
         return False
-    # Single token with no uppercase → username (filipj, mikaels).
+    # Single token with no uppercase → username (sampleuser, seconduser).
     # Real names and acronyms have at least one capital letter.
     if not any(c.isupper() for c in name):
         return False
@@ -146,8 +146,8 @@ def save_vocabulary(vocabulary: dict, output_path: Path):
         json.dumps(vocabulary, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    logger.info("Vocabulary saved to %s (%d people)",
-                output_path, len(vocabulary["people"]))
+    logger.info("Vocabulary saved (%d people)", len(vocabulary["people"]))
+    logger.debug("Vocabulary output path: %s", output_path)
 
 
 def load_onboarded_vocabulary(corpus_root: str | Path) -> dict | None:

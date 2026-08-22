@@ -14,7 +14,7 @@ from collections import deque
 import numpy as np
 import sounddevice as sd
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 PREROLL_SECONDS = 0.5
 FRAME_DURATION_MS = 30

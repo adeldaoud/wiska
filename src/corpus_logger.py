@@ -1,9 +1,9 @@
-"""Corpus logger — writes per-dictation audio + sidecar JSON to a Dropbox-synced folder.
+"""Corpus logger — writes per-dictation audio and sidecar JSON to an opt-in folder.
 
 Design principles:
   * STRICTLY ADDITIVE — every call is wrapped in try/except so a corpus-logging
     failure never breaks a dictation.
-  * Per-hostname subdirectories — multiple machines can log to the same Dropbox
+  * Per-hostname subdirectories — multiple machines can log to the same shared
     folder with zero collision risk.
   * Full provenance — each sidecar records the exact software version, backend
     config, and pipeline stage outputs so historical clips stay interpretable
@@ -38,21 +38,25 @@ from pathlib import Path
 
 import numpy as np
 
-logger = logging.getLogger("localwisper")
+from version_info import FALLBACK_VERSION, get_git_branch, get_git_sha, get_version
+
+logger = logging.getLogger("wiska")
 
 SCHEMA_VERSION = "1.0.0"
-LOCALWISPER_VERSION = "0.8.0"
+
+# Product alias plus a legacy compatibility alias (#113). The live version is
+# DERIVED from git by version_info.get_version(); version_info.FALLBACK_VERSION
+# is the single authoritative hardcoded constant. Existing corpus consumers
+# still read LOCALWISPER_VERSION and localwisper_version, so schema evolution is
+# additive: never remove those historical names.
+WISKA_VERSION = FALLBACK_VERSION
+LOCALWISPER_VERSION = WISKA_VERSION
 
 # Audio quality thresholds for the post-recording quietness warning (#36).
 #
-# Calibration history:
-# - 2026-04-14 initial: -40 / -50 dBFS (based on "typical -22 to -35 dBFS,
-#   failed Laila clip at -53 dBFS"). Too strict — false-positive'd on
-#   laptop built-in mics that sit around -45 to -48 dBFS even with
-#   perfect ASR transcription.
-# - 2026-04-15 loosened: -48 / -55 dBFS. Empirical data: dictations at
-#   -47.3 and -47.9 dBFS transcribed flawlessly via Parakeet TDT on a
-#   laptop built-in mic. ASR degradation doesn't start until much lower.
+# These conservative defaults warn about unusually quiet input without
+# treating ordinary built-in microphones as broken. They are heuristics, not
+# claims about a particular microphone or recording corpus.
 #
 # If you still see false positives, raise Windows mic gain first (System
 # Settings → Sound → Input → volume + Microphone Boost) rather than
@@ -123,7 +127,7 @@ def _estimate_snr_db(audio: np.ndarray, sample_rate: int = 16000) -> tuple[float
     """Very rough SNR + noise floor estimate via simple VAD.
 
     Returns (snr_db, noise_floor_dbfs). Uses energy thresholding — not
-    production-grade but cheap and directionally useful for "was the mic loud
+    precision-grade but cheap and directionally useful for "was the mic loud
     enough / room quiet enough?"
     """
     try:
@@ -238,6 +242,38 @@ def _gather_machine_info() -> dict:
     return info
 
 
+def _safe_version() -> str:
+    """get_version() behind a belt-and-braces guard (#113).
+
+    version_info promises never to raise, but the corpus logger is strictly
+    additive: a version lookup must never be the reason a dictation is lost.
+    """
+    try:
+        return get_version()
+    except Exception:
+        return f"v{FALLBACK_VERSION}+nogit"
+
+
+def _version_fields() -> dict:
+    """Version provenance for machines/<hostname>.json (#113).
+
+    Written on every registration so machines sharing a corpus can report
+    their running revisions and expose cross-machine drift. Returns {} if anything
+    fails; the caller then preserves whatever the file already had.
+    """
+    try:
+        version = _safe_version()
+        return {
+            "wiska_version": version,
+            "localwisper_version": version,
+            "git_sha": get_git_sha(),
+            "git_branch": get_git_branch(),
+            "version_updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    except Exception:
+        return {}
+
+
 def _get_power_state() -> dict:
     state = {"on_battery": None, "cpu_temp_c": None, "thermal_throttle": None}
     try:
@@ -265,7 +301,7 @@ def _next_thread_position(corpus_root: Path, thread_id: str) -> int:
     """Read threads/<id>/chain.json to get the next position number.
 
     Persists across app restarts — the in-memory counter approach would
-    incorrectly reset to 1 every time LocalWisper launches.
+    incorrectly reset to 1 every time Wiska launches.
     """
     if thread_id == "t_nothread":
         return 1
@@ -300,7 +336,7 @@ class DictationRecord:
     duration_s: float = 0.0
 
     # User identity (who dictated) — distinct from hostname (where)
-    user_id: str = "unknown"                # short stable id, e.g. "taylor", "stellan"
+    user_id: str = "unknown"                # short stable id, e.g. "user1"
     user_display_name: str = ""             # human-readable, e.g. "Taylor Quinn"
 
     # Trigger
@@ -347,6 +383,11 @@ class DictationRecord:
     smart_cleanup_output: str | None = None
     pipeline_final: str = ""
     fuzzy_corrections: list[list] = field(default_factory=list)  # [[from, to, score], ...]
+    # #117 name harness — NAMES AND COUNTS ONLY. The captured window text
+    # never enters these fields; candidates are [[source, target, score], ...]
+    # and the report is {reverted, backfilled, approved_applied}.
+    harness_candidates: list[list] = field(default_factory=list)
+    harness_report: dict = field(default_factory=dict)
 
     # Languages
     dictation_expected_lang: str = ""
@@ -439,32 +480,51 @@ def _update_thread(corpus_root: Path, thread_id: str, sidecar_rel_path: str,
 def _ensure_machine_entry(corpus_root: Path, hostname: str) -> None:
     """Write this machine's entry to machines/<hostname>.json.
 
-    Per-machine files instead of a shared machines.json — avoids Dropbox
-    last-write-wins overwrites when multiple machines dictate concurrently.
+    Per-machine files instead of a shared machines.json avoid last-write-wins
+    overwrites when multiple machines dictate concurrently.
     Each machine only writes its own file; the merged view is computed
     on-demand via load_merged_machines().
+
+    Version provenance (#113) is refreshed on every registration — the OS /
+    Python / ONNX fields describe a machine and rarely change, but the running
+    code changes constantly, so wiska_version / localwisper_version / git_sha / git_branch /
+    version_updated_at must be rewritten rather than cached at creation.
     """
     machines_dir = corpus_root / "machines"
     machines_dir.mkdir(parents=True, exist_ok=True)
     path = machines_dir / f"{_safe_filename(hostname)}.json"
 
     # Only write if file doesn't exist (first-dictation-on-this-host)
-    # OR if the cached info has changed
+    # OR if the cached info has changed.
+    #
+    # Parse failure and write failure are handled differently ON PURPOSE. Only
+    # an UNPARSEABLE file falls through to regeneration; a failed write returns
+    # having changed nothing. Regenerating stamps a fresh first_seen, so
+    # letting a transient write error reach that path would silently destroy
+    # the machine's true first_seen on the corpus.
     if path.exists():
+        existing = None
         try:
             existing = json.loads(path.read_text(encoding="utf-8"))
-            # Preserve first_seen; update last_seen
-            existing["last_seen"] = datetime.now(timezone.utc).isoformat()
-            path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as e:
+            logger.debug("corpus: %s unparseable, regenerating: %s", path, e)
+        if isinstance(existing, dict):
+            try:
+                # Preserve first_seen and every other existing field; update
+                # last_seen and refresh the version provenance.
+                existing["last_seen"] = datetime.now(timezone.utc).isoformat()
+                existing.update(_version_fields())
+                _atomic_write_json(path, existing)
+            except Exception as e:
+                logger.debug("corpus: could not update %s (left intact): %s", path, e)
             return
-        except Exception:
-            pass  # fall through to rewrite
 
     info = _gather_machine_info()
     info["hostname"] = hostname
     info["last_seen"] = info["first_seen"]  # align on creation
+    info.update(_version_fields())
     try:
-        path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+        _atomic_write_json(path, info)
     except Exception as e:
         logger.debug("corpus: could not write %s: %s", path, e)
 
@@ -507,6 +567,38 @@ def _safe_filename(s: str) -> str:
     return re.sub(r'[^A-Za-z0-9._-]', '_', s)
 
 
+def _atomic_write_json(path: Path, data: dict) -> None:
+    """Write JSON via temp file + os.replace — the original is never truncated.
+
+    machines/<hostname>.json is written from a daemon thread, and a daemon
+    thread can be hard-killed mid-write at interpreter exit. A truncated file
+    fails to parse on the next startup, which lands in the corrupt-file
+    fallback that regenerates the entry from scratch — permanently losing the
+    true first_seen value and replaces it with "now". The corpus is append-only
+    history; silently rewriting its origin date is exactly the kind of loss it
+    exists to prevent.
+
+    os.replace is atomic on Windows for same-volume renames, so the file on
+    disk is always either the complete old JSON or the complete new JSON.
+    """
+    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())  # durability before the rename, not after
+        os.replace(tmp, path)
+    finally:
+        # Reached with tmp still present only if the write or replace failed;
+        # after a successful replace there is nothing left to clean up.
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------------------
 # Merged views — read-time aggregation, no write conflicts possible
 # ---------------------------------------------------------------------------
@@ -514,8 +606,8 @@ def _safe_filename(s: str) -> str:
 def load_merged_machines(corpus_root: str | Path) -> dict:
     """Walk machines/ and return merged dict {hostname: info}.
 
-    Uses per-machine JSON files (written by this machine only) so there
-    are no Dropbox write-race conflicts. Falls back to legacy machines.json
+    Uses per-machine JSON files (written by this machine only) so there are no
+    synchronized-storage write races. Falls back to legacy machines.json
     at the corpus root if present.
     """
     root = Path(corpus_root).expanduser()
@@ -609,6 +701,38 @@ def load_merged_users(corpus_root: str | Path) -> dict:
 # Public API
 # ---------------------------------------------------------------------------
 
+def register_machine(corpus_root: str | Path) -> bool:
+    """Refresh machines/<hostname>.json at app startup (#113). Returns True if written.
+
+    save_dictation() already registers the machine, but only once a dictation
+    happens — so a machine that is restarted onto new code and then sits idle
+    keeps advertising the previous version. Registering at startup makes the
+    corpus tell the truth about what each machine is *running*, not what it
+    last dictated with.
+
+    Deliberately does NOT create the corpus root. save_dictation may create it
+    (a dictation is real data that must not be dropped), but startup
+    registration is bookkeeping: if the configured path does not exist, the
+    default `~/wiska-corpus` may be wrong or unavailable for this machine,
+    and materialising an empty decoy corpus tree there would be worse than
+    recording nothing.
+
+    Strictly additive; never raises. Call it off the main thread: it touches
+    a possibly-cold synchronized storage path and _gather_machine_info() imports psutil and
+    onnxruntime, which are not startup-path-cheap.
+    """
+    try:
+        root = Path(corpus_root).expanduser()
+        if not root.is_dir():
+            logger.debug("corpus: skipping machine registration, no corpus root at %s", root)
+            return False
+        _ensure_machine_entry(root.resolve(), socket.gethostname())
+        return True
+    except Exception as e:
+        logger.debug("corpus: machine registration failed (non-fatal): %s", e)
+        return False
+
+
 def save_dictation(corpus_root: str, record: DictationRecord,
                    git_commit: str = "") -> str | None:
     """Write audio + sidecar JSON. Returns path to audio file, or None on failure.
@@ -698,7 +822,8 @@ def save_dictation(corpus_root: str, record: DictationRecord,
 
             "machine": {
                 "hostname": hostname,
-                "localwisper_version": LOCALWISPER_VERSION,
+                "wiska_version": _safe_version(),
+                "localwisper_version": _safe_version(),
                 "git_commit": git_commit,
                 "on_battery": power["on_battery"],
                 "cpu_temp_c": power["cpu_temp_c"],
@@ -809,6 +934,13 @@ def save_dictation(corpus_root: str, record: DictationRecord,
             "corrections": {
                 "fuzzy": record.fuzzy_corrections,
                 "cleanup_diff": None,
+                "harness": {
+                    "candidates": record.harness_candidates,
+                    "reverted": (record.harness_report or {}).get("reverted", []),
+                    "backfilled": (record.harness_report or {}).get("backfilled", []),
+                    "approved_applied": (record.harness_report or {}).get(
+                        "approved_applied", []),
+                },
             },
 
             "decoder_confidence": {
@@ -843,7 +975,7 @@ def save_dictation(corpus_root: str, record: DictationRecord,
             sidecar_text = json.dumps(sidecar, ensure_ascii=False, indent=2)
             json_path.write_text(sidecar_text, encoding="utf-8")
             # Verify the write actually landed — catches cases where the OS
-            # silently truncates (disk full, Dropbox sync conflict, antivirus
+            # silently truncates (disk full, sync conflict, antivirus
             # quarantine). The result_thread integrity check will catch this
             # too, but logging it here with the expected size makes the
             # post-mortem easier.
@@ -853,7 +985,7 @@ def save_dictation(corpus_root: str, record: DictationRecord,
                 if written < expected * 0.9:  # allow ~10% BOM/newline wiggle
                     logger.error(
                         "corpus: sidecar write looks truncated: wrote %d bytes, "
-                        "expected ~%d (%s)", written, expected, json_path,
+                        "expected ~%d", written, expected,
                     )
             except Exception:
                 pass
@@ -869,8 +1001,8 @@ def save_dictation(corpus_root: str, record: DictationRecord,
         except Exception as e:
             logger.debug("corpus: thread update failed (non-fatal): %s", e)
 
-        logger.info("corpus: saved %s (%s, %.2fs, %d bytes sidecar)",
-                    ts_file, detected_lang or "?", record.duration_s, len(json.dumps(sidecar)))
+        logger.info("corpus: saved dictation (%s, %.2fs, %d bytes sidecar)",
+                    detected_lang or "?", record.duration_s, len(json.dumps(sidecar)))
         return str(wav_path)
 
     except Exception as e:
@@ -879,11 +1011,28 @@ def save_dictation(corpus_root: str, record: DictationRecord,
 
 
 def _get_git_commit(repo_root: str = None) -> str:
-    """Best-effort short git commit hash by reading .git/HEAD directly.
+    """Best-effort SHORT git commit hash for the sidecar's git_commit field.
 
-    Avoids subprocess overhead (slow on Windows + Dropbox) — pure file I/O.
-    Returns empty string if anything goes wrong.
+    Prefers version_info.get_git_sha() (#113) so git_commit can never disagree
+    with the git_sha recorded in machines/<hostname>.json — and because the
+    file reader below silently returns "" in a linked worktree, where .git is
+    a FILE pointing elsewhere rather than a directory.
+
+    Falls back to reading .git/HEAD directly: pure file I/O, no subprocess,
+    which is what this did before and still covers the case where git itself
+    is unavailable. Returns empty string if everything fails.
+
+    NOTE: this is not on the synchronous startup path — corpus_logger is
+    imported lazily (result_thread's corpus block, main.py's background
+    provenance thread), never at main.py import time.
     """
+    if repo_root is None:
+        try:
+            sha = get_git_sha()
+            if sha:
+                return sha[:7]
+        except Exception:
+            pass
     try:
         root = repo_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         head_path = os.path.join(root, ".git", "HEAD")

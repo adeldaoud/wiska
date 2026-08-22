@@ -1,5 +1,5 @@
 """
-Install/uninstall Windows Explorer context menu for LocalWisper.
+Install/uninstall Windows Explorer context menu for Wiska.
 Requires administrator privileges.
 
 Usage:
@@ -9,18 +9,22 @@ Usage:
 import sys, os, winreg
 
 EXTENSIONS = [".mp3", ".wav", ".m4a", ".ogg", ".flac", ".webm", ".wma", ".aac"]
-MENU_NAME = "TranscribeWithLocalWisper"
-MENU_LABEL = "Transcribe with LocalWisper"
+MENU_NAME = "TranscribeWithWiska"
+MENU_LABEL = "Transcribe with Wiska"
+LEGACY_MENU_NAME = "TranscribeWithLocalWisper"
 
 def get_python_path():
     return sys.executable
 
 def get_cli_command():
     python = get_python_path()
-    src_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'src'))
-    return f'cmd /c "set PYTHONPATH={src_dir}&& "{python}" -c "from file_transcriber.cli import run_cli; run_cli()" transcribe "%1""'
+    wrapper = os.path.abspath(os.path.join(os.path.dirname(__file__), 'wiska_cli.py'))
+    return f'"{python}" "{wrapper}" transcribe "%1"'
 
 def install():
+    # Remove the old product-named key during upgrades so Explorer never shows
+    # duplicate Wiska/LocalWisper entries. Missing legacy keys are normal.
+    _uninstall_menu(LEGACY_MENU_NAME, quiet=True)
     command = get_cli_command()
     for ext in EXTENSIONS:
         key_path = f"SystemFileAssociations\\{ext}\\shell\\{MENU_NAME}"
@@ -37,18 +41,23 @@ def install():
             sys.exit(1)
     print("Context menu installed successfully.")
 
-def uninstall():
+def _uninstall_menu(menu_name, quiet=False):
     for ext in EXTENSIONS:
-        key_path = f"SystemFileAssociations\\{ext}\\shell\\{MENU_NAME}"
+        key_path = f"SystemFileAssociations\\{ext}\\shell\\{menu_name}"
         try:
             winreg.DeleteKey(winreg.HKEY_CLASSES_ROOT, f"{key_path}\\command")
             winreg.DeleteKey(winreg.HKEY_CLASSES_ROOT, key_path)
-            print(f"Removed context menu for {ext}")
+            if not quiet:
+                print(f"Removed context menu for {ext}")
         except FileNotFoundError:
             pass
         except PermissionError:
             print("Error: Administrator privileges required.")
             sys.exit(1)
+
+def uninstall():
+    _uninstall_menu(MENU_NAME)
+    _uninstall_menu(LEGACY_MENU_NAME, quiet=True)
     print("Context menu uninstalled.")
 
 if __name__ == "__main__":

@@ -14,14 +14,14 @@ from context_agent import _detect_context_language, _detect_style
 
 def test_detect_swedish_email():
     text = ("Hej Taylor,\n\nTack för att du kom på mötet igår. "
-            "Jag skickar presentationen inom kort.\n\nMvh,\nNils")
+            "Jag skickar presentationen inom kort.\n\nMvh,\nCasey")
     lang = _detect_context_language(text, allowed_languages={'en', 'sv'})
     assert lang == 'sv', f"expected 'sv', got {lang!r}"
 
 
 def test_detect_english_email():
     text = ("Dear Professor Quinn,\n\nThank you for the meeting yesterday. "
-            "I will send the presentation shortly.\n\nBest regards,\nNils")
+            "I will send the presentation shortly.\n\nBest regards,\nCasey")
     lang = _detect_context_language(text, allowed_languages={'en', 'sv'})
     assert lang == 'en', f"expected 'en', got {lang!r}"
 
@@ -38,26 +38,26 @@ def test_detect_language_empty():
 
 
 def test_style_formal_from_email():
-    text = "Dear Professor Quinn,\n\nI would like to kindly request...\n\nBest regards,\nNils"
+    text = "Dear Professor Quinn,\n\nI would like to kindly request...\n\nBest regards,\nCasey"
     style = _detect_style("OUTLOOK.EXE", text)
     assert style == 'formal', f"expected 'formal', got {style!r}"
 
 
 def test_style_casual_from_email():
-    text = "Hej!\n\nTack för igår, det var awesome!\n\nKram,\nNils"
+    text = "Hej!\n\nTack för igår, det var awesome!\n\nKram,\nCasey"
     style = _detect_style("OUTLOOK.EXE", text)
     assert style == 'casual', f"expected 'casual', got {style!r}"
 
 
 def test_style_casual_from_slack():
     """Slack is always casual regardless of text."""
-    style = _detect_style("slack.exe", "Dear Professor Lund, I hereby request...")
+    style = _detect_style("slack.exe", "Dear Professor Smith, I hereby request...")
     assert style == 'casual', f"expected 'casual', got {style!r}"
 
 
 def test_style_neutral_from_terminal():
     """Terminal/code apps are always neutral."""
-    style = _detect_style("WindowsTerminal.exe", "Dear Professor Lund...")
+    style = _detect_style("WindowsTerminal.exe", "Dear Professor Smith...")
     assert style == 'neutral', f"expected 'neutral', got {style!r}"
 
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
   <!-- Wiska: the Wave-W. Five sound-level bars whose tops trace a W.
-       Original round-1 drawing, preserved verbatim; center bar is the live voice. -->
+       Original drawing; center bar represents the live voice. -->
   <g stroke-linecap="round" stroke-width="11" fill="none">
     <line x1="24" y1="34" x2="24" y2="86" stroke="#1F4E3D"/>
     <line x1="42" y1="56" x2="42" y2="86" stroke="#1F4E3D"/>

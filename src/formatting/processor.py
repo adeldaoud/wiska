@@ -19,7 +19,7 @@ VOICE_COMMANDS = [
 # Only UNAMBIGUOUS hesitation/breath fillers — these are never real content
 # words. Ambiguous fillers like "like", "basically", "I mean", "ju", "väl"
 # have legitimate verb/adverb/particle uses and stripping them blindly
-# corrupted dictations like "I like it" -> "I it" (#69, observed 2026-05-04).
+# corrupted dictations like "I like it" -> "I it" (#69 regression).
 # The LLM cleanup pass handles context-dependent fillers; the formatting
 # layer only strips what is unambiguously noise.
 FILLER_WORDS_EN = ["um", "uh", "eh", "uhh", "umm", "ehh"]

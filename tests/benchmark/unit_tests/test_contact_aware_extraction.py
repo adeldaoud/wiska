@@ -31,18 +31,19 @@ from vocabulary_matcher import (
 
 CONTACTS = {
     # Fictional names shaped like entries from an Outlook vocabulary scan
-    "mikael", "strand", "mei", "lin", "zhang", "jonas", "berg",
-    "annika", "bergfors", "taylor", "quinn", "stellan", "ek",
-    "filip", "johansson", "toby", "lund", "emil", "navarro", "nils", "anden",
+    "milo", "soren", "zia", "merin", "joran", "beryn",
+    "sanna", "belfor", "taylor", "quinn", "stellan", "vale",
+    "faron", "joss", "toby", "quill", "emil", "navarro", "nilo", "arden",
 }
 
 
 def test_window_title_common_words_are_filtered():
-    """The exact failure mode from 2026-05-27 logs: Windows shell title
-    'C:\\Users\\Taylor\\Install\\Microsoft' should not yield 'Users', 'Install',
-    'Microsoft' as proper nouns — none of them match a contact token. Only
-    'Taylor' (a contact-token match) should survive."""
-    text = "C:\\Users\\Taylor\\Install\\Microsoft Corporation Adobe Acrobat"
+    """Fabricated Windows shell-title regression:
+    'C:\\Users\\YOUR_USERNAME\\Install\\Microsoft' should not yield 'Users',
+    'Install', or 'Microsoft' as proper nouns. Only the separate fabricated
+    contact token 'Taylor' should survive."""
+    text = ("C:\\Users\\YOUR_USERNAME\\Install\\Microsoft Corporation "
+            "Adobe Acrobat | Taylor")
     nouns = extract_proper_nouns(text, contact_tokens=CONTACTS)
     assert "Taylor" in nouns, "contact must still pass"
     for noise in ("Users", "Install", "Microsoft", "Corporation", "Adobe", "Acrobat"):
@@ -52,7 +53,7 @@ def test_window_title_common_words_are_filtered():
 
 
 def test_registration_is_not_extracted_from_workshop_subject():
-    """The 'Registration' word that triggered the 2026-05-27 bug must not
+    """The synthetic 'Registration' collision must not
     pass when contacts are known and 'Registration' isn't one."""
     text = "RE: Workshop Registration deadline reminder"
     nouns = extract_proper_nouns(text, contact_tokens=CONTACTS)
@@ -61,21 +62,21 @@ def test_registration_is_not_extracted_from_workshop_subject():
 
 def test_contact_first_name_alone_passes():
     """A single capitalized word that matches a contact's first or last name
-    (case-insensitive) must pass — 'Mikael' alone is meaningful because
-    'Mikael Strand' is in the contact list."""
-    text = "Tell Mikael the deadline is Friday"
+    (case-insensitive) must pass — 'Milo' alone is meaningful because
+    'Milo Soren' is in the contact list."""
+    text = "Tell Milo the deadline is Friday"
     nouns = extract_proper_nouns(text, contact_tokens=CONTACTS)
-    assert "Mikael" in nouns
+    assert "Milo" in nouns
 
 
 def test_multi_word_name_run_with_contact_passes():
     """A run of adjacent capitalized words that includes at least one contact
-    token must pass entirely — 'Mikael Strand' is a name, both halves
+    token must pass entirely — 'Milo Soren' is a name, both halves
     should be extractable."""
-    text = "Email from Mikael Strand about the paper"
+    text = "Email from Milo Soren about the paper"
     nouns = extract_proper_nouns(text, contact_tokens=CONTACTS)
-    assert "Mikael" in nouns
-    assert "Strand" in nouns
+    assert "Milo" in nouns
+    assert "Soren" in nouns
 
 
 def test_diacritical_word_passes_even_without_contact_match():
@@ -98,10 +99,9 @@ def test_plain_capitalized_word_without_contact_match_is_filtered():
 
 
 def test_obsidian_title_plural_capitalized_words_filtered():
-    """Obsidian note titles like 'Democratising Implementation Humanities
-    Social Sciences' produced 16+ false positives per snapshot in the logs.
-    None of these words are contacts; all must be filtered."""
-    text = "Democratising Implementation Humanities Social Sciences Natural Language"
+    """A fabricated title made of ordinary capitalized words must not be
+    mistaken for contact names."""
+    text = "Comparative Workshop Methods Field Notes Natural Language"
     nouns = extract_proper_nouns(text, contact_tokens=CONTACTS)
     assert nouns == [], f"plural English title words leaked: {nouns}"
 
@@ -110,11 +110,11 @@ def test_empty_contact_set_falls_back_to_legacy_filter():
     """On a fresh install before Outlook onboarding has run, _CONTACT_TOKENS
     is empty. Don't break the app — fall back to the COMMON_CAPS-only path
     so context proper nouns still extract reasonably."""
-    text = "Email from Mikael Strand"
+    text = "Email from Milo Soren"
     nouns = extract_proper_nouns(text, contact_tokens=set())
     # Legacy path: both capitalized words pass since neither is in COMMON_CAPS.
-    assert "Mikael" in nouns
-    assert "Strand" in nouns
+    assert "Milo" in nouns
+    assert "Soren" in nouns
 
 
 def test_no_contact_param_uses_module_level_default():
@@ -123,47 +123,46 @@ def test_no_contact_param_uses_module_level_default():
     API contract — context_agent.py calls extract_proper_nouns(text)
     without a second arg."""
     # No second arg, module-level default is empty by default → legacy behavior.
-    text = "Mikael and Strand"
+    text = "Milo and Soren"
     nouns = extract_proper_nouns(text)
     # Empty default contact set → legacy COMMON_CAPS-only filtering
-    assert "Mikael" in nouns
+    assert "Milo" in nouns
 
 
 # --- tokenize_contact_names: helper that converts the Outlook full-name list
 #     into the per-token contact set used by the extractor ---------------------
 
 def test_tokenize_splits_first_and_last_names():
-    """'Mikael Strand' → {'mikael', 'strand'} (lowercased)."""
-    tokens = tokenize_contact_names(["Mikael Strand", "Jonas Berg"])
-    assert "mikael" in tokens
-    assert "strand" in tokens
-    assert "jonas" in tokens
-    assert "berg" in tokens
+    """Fabricated full names split into lowercase tokens."""
+    tokens = tokenize_contact_names(["Milo Soren", "Joran Beryn"])
+    assert "milo" in tokens
+    assert "soren" in tokens
+    assert "joran" in tokens
+    assert "beryn" in tokens
 
 
 def test_tokenize_handles_hyphenated_names():
-    """'Mei-Lin Zhang' tokenizes on hyphens too — Mei, Lin, Zhang are all
+    """'Zia-Li Merin' tokenizes on hyphens too — Zia, Li, Merin are all
     distinct name parts."""
-    tokens = tokenize_contact_names(["Mei-Lin Zhang"])
-    assert "mei" in tokens
-    assert "zhang" in tokens
-    # Note: 'lin' is retained, while 2-character parts are filtered as too
+    tokens = tokenize_contact_names(["Zia-Li Merin"])
+    assert "zia" in tokens
+    assert "merin" in tokens
+    # Note: 'zia' is retained, while 2-character parts are filtered as too
     # short to be useful match tokens (they would collide with random words).
     # That's fine — the full
-    # compound 'Mei-Lin Zhang' is still in the matcher vocabulary list.
+    # compound 'Zia-Li Merin' is still in the matcher vocabulary list.
 
 
 def test_tokenize_strips_outlook_punctuation():
-    """Outlook contact names sometimes come wrapped in quotes/commas:
-    \"'Johansson, Filip'\" — strip them before tokenizing."""
-    tokens = tokenize_contact_names(["'Johansson, Filip'"])
-    assert "johansson" in tokens
-    assert "filip" in tokens
+    """Outlook contact names sometimes come wrapped in quotes/commas."""
+    tokens = tokenize_contact_names(["'Joss, Faron'"])
+    assert "joss" in tokens
+    assert "faron" in tokens
 
 
 def test_tokenize_drops_short_tokens():
     """Tokens shorter than 3 chars cause too many random collisions — drop
-    them. Names like 'Ek' or 'Bo' won't help the filter; the full compound
+    them. Short names like 'Ek' or 'Bo' won't help the filter; the full compound
     name is still in the matcher vocabulary list for fuzzy correction."""
     tokens = tokenize_contact_names(["Ek Bo"])
     assert "ek" not in tokens
@@ -171,17 +170,17 @@ def test_tokenize_drops_short_tokens():
 
 
 def test_tokenize_preserves_diacritics():
-    """'Åsa Sjövik' tokenizes with accents preserved — needed for matching
+    """'Älva Sjövik' tokenizes with accents preserved — needed for matching
     Swedish names extracted from dictation context."""
-    tokens = tokenize_contact_names(["Åsa Sjövik"])
-    assert "åsa" in tokens
+    tokens = tokenize_contact_names(["Älva Sjövik"])
+    assert "älva" in tokens
     assert "sjövik" in tokens
 
 
 # --- Layer B: 2-word merge gate -------------------------------------------
 
 def test_for_registration_is_NOT_merged_into_Registration():
-    """The 2026-05-27 smoking gun: 'for registration' was merged into
+    """Synthetic merge regression: 'for registration' must not merge into
     'Registration' (88%), dropping 'for' entirely. With the new gate
     ('for' added to merge-skip + 'second word matches target alone' check),
     the merge must NOT fire."""
@@ -219,15 +218,15 @@ def test_merge_skipped_when_second_word_already_matches_target():
 
 
 def test_merge_still_fires_for_legitimate_split_name():
-    """The 2-word merge's actual use case: speech split 'Sundsgatan' into
-    'Sund gatan'. Both words contribute to the target (neither alone matches
+    """The 2-word merge's actual use case: speech split 'Solgatan' into
+    'Sol gatan'. Both words contribute to the target (neither alone matches
     closely). This case must STILL fire — the gate only blocks
     common-word-prefix merges, not real split-name recoveries."""
-    text, log = correct_proper_nouns("på Sund gatan", ["Sundsgatan"])
-    assert "Sundsgatan" in text, (
+    text, log = correct_proper_nouns("på Sol gatan", ["Solgatan"])
+    assert "Solgatan" in text, (
         f"legitimate split-name recovery must still fire, got: {text!r}"
     )
-    assert any(e[1] == "Sundsgatan" for e in log)
+    assert any(e[1] == "Solgatan" for e in log)
 
 
 def _run_all():

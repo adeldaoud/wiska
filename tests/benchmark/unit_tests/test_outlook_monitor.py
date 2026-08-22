@@ -88,8 +88,8 @@ def test_force_reattach_falls_back_gracefully_when_no_outlook():
 def test_classify_outcome_kept_verbatim():
     """Paste appearing verbatim in final body → kept_verbatim."""
     from outlook_send_monitor import _classify_outcome
-    pasted = "Hi Nils, thanks for the meeting notes."
-    final = "Hi Nils, thanks for the meeting notes. See you Friday."
+    pasted = "Hi Casey, thanks for the meeting notes."
+    final = "Hi Casey, thanks for the meeting notes. See you Friday."
     result = _classify_outcome(pasted, final)
     assert result["outcome"] == "kept_verbatim", result
     assert result["match_confidence"] >= 95
@@ -102,8 +102,27 @@ def test_classify_outcome_kept_with_edits():
     # Light edit: swap "reschedule"→"move" and "afternoon"→"morning"
     final = "I think we should move the meeting to next Tuesday morning."
     result = _classify_outcome(pasted, final)
-    assert result["outcome"] in ("kept_with_edits", "kept_verbatim"), result
+    assert result["outcome"] == "kept_with_edits", result
     assert 60 <= result["match_confidence"] < 100
+
+
+def test_classify_one_letter_name_fix_is_not_verbatim():
+    """A one-letter synthetic name fix can score above 98%; similarity must
+    not erase the fact that the user corrected it before sending."""
+    from outlook_send_monitor import _classify_outcome
+    pasted = ("Thanks Ona for sending the schedule. I moved two sessions and "
+              "added a room note. ")
+    final = ("Thanks Ova for sending the schedule. I moved two sessions and "
+             "added a room note.")
+    result = _classify_outcome(pasted, final)
+    assert result["match_confidence"] >= 95, result
+    assert result["outcome"] == "kept_with_edits", result
+
+
+def test_classify_trailing_whitespace_only_is_verbatim():
+    from outlook_send_monitor import _classify_outcome
+    result = _classify_outcome("Exact text. ", "Exact text.")
+    assert result["outcome"] == "kept_verbatim", result
 
 
 def test_classify_outcome_discarded():
@@ -111,7 +130,7 @@ def test_classify_outcome_discarded():
     from outlook_send_monitor import _classify_outcome
     # Pick texts that share as few character n-grams as possible.
     pasted = "zzz qqq xxx yyy vvv bbb"
-    final = "Hello Nils, happy birthday!"
+    final = "Hello Casey, happy birthday!"
     result = _classify_outcome(pasted, final)
     assert result["outcome"] == "discarded", result
     assert result["match_confidence"] < 40

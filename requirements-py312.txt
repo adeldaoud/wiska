@@ -1,107 +1,23 @@
-# Python 3.12 compatible version of requirements.txt
-# - Dropped numba/llvmlite/tiktoken (openai-whisper leftovers, not used by faster-whisper)
-# - Loosened pins for packages without 3.12 wheels
-# - Full install: includes torch + pyannote.audio for speaker diarization
+# Wiska core runtime dependencies for Python 3.12.
+# Optional cleanup, cloud, diarization, and test extras are deliberately not
+# installed here; see INSTALL.md or `pip install .[local-cleanup]`, etc.
 
-aiohttp
-aiosignal
-annotated-types
-anyio
-async-timeout
-attrs
 audioplayer==0.6
-av
-certifi
-cffi
-charset-normalizer
-colorama
-coloredlogs
 ctranslate2
-distro
-EasyProcess
-entrypoint2
 faster-whisper
-ffmpeg-python
-filelock
-flatbuffers
-frozenlist
-fsspec
-future
-h11
-httpcore
-httpx
-huggingface-hub
-humanfriendly
-idna
-Jinja2
-MarkupSafe
-more-itertools
-MouseInfo
-mpmath
-mss
-multidict
-networkx
+jellyfish>=1.2
+langdetect
 numpy>=1.26
-onnxruntime>=1.17
-openai
-packaging
-Pillow>=10.1
-protobuf
-pycparser
-pydantic
-pydantic_core
-PyGetWindow
-PyMsgBox
+onnx-asr[hub]
+onnxruntime
+psutil
 pynput
 pyperclip
 PyQt5
-PyQt5-Qt5
-PyQt5-sip
-PyRect
-pyscreenshot
-PyScreeze
-python-dotenv
-pytweening
 PyYAML
-regex
-requests
-six
-sniffio
+rapidfuzz
 sounddevice
 soundfile
-sympy
-tokenizers>=0.15.2
-tqdm
-typing_extensions
-urllib3
 webrtcvad-wheels
-yarl
-
-# Diarization backends (Full install)
-pyannote.audio>=3.1
-torch>=2.0
-
-# Windows COM automation — required for Outlook context reading and
-# the corpus ItemSend send-monitor (corpus_options.capture_sent_emails,
-# an off-by-default opt-in). Without pywin32 the monitor thread crashes
-# with 'No module named pythoncom'.
 pywin32 ; sys_platform == "win32"
-
-# UI Automation for non-Outlook context reading (Word, browsers, etc.)
 uiautomation ; sys_platform == "win32"
-
-# Local LLM for Smart Edit / Smart Cleanup (Gemma via GGUF). CPU wheel by
-# default. Windows GPU users can replace with a CUDA wheel from
-# https://abetlen.github.io/llama-cpp-python/whl/ before installing.
-llama-cpp-python
-
-# Phonetic encoding (Metaphone) for the fuzzy-matcher fallback path.
-# Catches ASR mishearings like "Stenfört" -> "Stanford" that fall below
-# the 70% character-similarity threshold but encode to the same phonetic
-# key. See issue #35.
-jellyfish>=1.2
-
-# WER + edit-distance metrics for the testbed. Also pulls in rapidfuzz
-# for the corpus's paste-vs-final diff in outlook_send_monitor.py.
-jiwer
-langdetect

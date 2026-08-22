@@ -28,31 +28,31 @@ def test_returns_tuple_of_text_and_list():
 
 def test_no_correction_returns_empty_list():
     """When no correction is made, log is empty list."""
-    text, log = correct_proper_nouns("jag kommer snart", ["Luna Bar"])
+    text, log = correct_proper_nouns("jag kommer snart", ["Velora"])
     assert text == "jag kommer snart"
     assert log == []
 
 
 def test_empty_text_returns_empty_log():
-    text, log = correct_proper_nouns("", ["Luna Bar"])
+    text, log = correct_proper_nouns("", ["Velora"])
     assert text == ""
     assert log == []
 
 
 def test_empty_vocab_returns_empty_log():
-    text, log = correct_proper_nouns("sundingsgatan", [])
-    assert text == "sundingsgatan"
+    text, log = correct_proper_nouns("solgatam", [])
+    assert text == "solgatam"
     assert log == []
 
 
 def test_single_word_correction_logged():
     """Single-word fuzzy match appears in the log with score."""
-    text, log = correct_proper_nouns("sundingsgatan", ["Sundsgatan"])
-    assert text == "Sundsgatan"
+    text, log = correct_proper_nouns("solgatam", ["Solgatan"])
+    assert text == "Solgatan"
     assert len(log) == 1
     entry = log[0]
-    assert entry[0] == "sundingsgatan"
-    assert entry[1] == "Sundsgatan"
+    assert entry[0] == "solgatam"
+    assert entry[1] == "Solgatan"
     assert isinstance(entry[2], int), f"score must be int, got {type(entry[2])}"
     assert 70 <= entry[2] <= 100, f"score {entry[2]} should be in match range"
 
@@ -60,36 +60,37 @@ def test_single_word_correction_logged():
 def test_two_word_merge_correction_logged():
     """2-word merge at 85% threshold — only very close matches fire.
 
-    Use a close split pair for the test: 'Sund gatan'
-    -> 'Sundsgatan' at 90%.
+    'Man gärna' -> 'Velora' is 71% (below 85% threshold), so it
+    should NOT merge. Use a closer pair for the test: 'Sol gata'
+    -> 'Solgatan' at 90%.
     """
-    text, log = correct_proper_nouns("på Sund gatan", ["Sundsgatan"])
-    assert "Sundsgatan" in text, f"expected merge, got: {text}"
+    text, log = correct_proper_nouns("på Sol gata", ["Solgatan"])
+    assert "Solgatan" in text, f"expected merge, got: {text}"
     merge_entries = [e for e in log if " " in e[0]]
     assert len(merge_entries) == 1, f"expected one 2-word merge, got log: {log}"
     entry = merge_entries[0]
-    assert entry[0] == "Sund gatan"
-    assert entry[1] == "Sundsgatan"
+    assert entry[0] == "Sol gata"
+    assert entry[1] == "Solgatan"
     assert isinstance(entry[2], int)
 
 
 def test_multiple_corrections_logged_in_order():
     """Multiple corrections in one text appear in the log in source order."""
-    raw = "hej sundingsgatan och stalan är på väg"
-    vocab = ["Sundsgatan", "Stellan"]
+    raw = "hej solgatam och toran är på väg"
+    vocab = ["Solgatan", "Toren"]
     text, log = correct_proper_nouns(raw, vocab)
     # Both should fire
-    assert "Sundsgatan" in text
-    assert "Stellan" in text
-    # Log should have both, in source order (Sundsgatan first since it appears first)
+    assert "Solgatan" in text
+    assert "Toren" in text
+    # Log should have both, in source order (Solgatan first since it appears first)
     targets_in_order = [e[1] for e in log]
-    assert targets_in_order == ["Sundsgatan", "Stellan"], f"got log: {log}"
+    assert targets_in_order == ["Solgatan", "Toren"], f"got log: {log}"
 
 
 def test_log_is_json_serializable():
     """Critical: log entries must serialize cleanly to JSON for the sidecar."""
     import json
-    _, log = correct_proper_nouns("sundingsgatan", ["Sundsgatan"])
+    _, log = correct_proper_nouns("solgatam", ["Solgatan"])
     # Round-trip through JSON
     serialized = json.dumps(log)
     deserialized = json.loads(serialized)
@@ -98,21 +99,21 @@ def test_log_is_json_serializable():
 
 # --- Phonetic fallback tests (issue #35) ---
 
-def test_phonetic_fallback_fixes_stenfört_to_stanford():
-    """The motivating case for #35: char-similarity 62.5%, below 70% threshold,
+def test_phonetic_fallback_fixes_fabricated_name():
+    """A fabricated case with character similarity below the normal threshold,
     but Metaphone phonetic codes match — should now correct."""
-    text, log = correct_proper_nouns("stenfört", ["Stanford"])
-    assert text == "Stanford", f"phonetic fallback failed — got {text!r}"
+    text, log = correct_proper_nouns("stenfört", ["Stanfyrd"])
+    assert text == "Stanfyrd", f"phonetic fallback failed — got {text!r}"
     assert len(log) == 1
     assert log[0][0] == "stenfört"
-    assert log[0][1] == "Stanford"
+    assert log[0][1] == "Stanfyrd"
     assert 50 <= log[0][2] < 70, f"phonetic fallback score should be borderline (50-70), got {log[0][2]}"
 
 
 def test_phonetic_fallback_rejects_phonetically_different():
-    """svåringsgatan vs sundsgatan — char-similarity ~70% but Metaphone DIFFERENT.
+    """svåringsgatan vs solgatan — char-similarity ~70% but Metaphone DIFFERENT.
     Must NOT be corrected (this is genuinely the wrong word)."""
-    text, log = correct_proper_nouns("svåringsgatan", ["Sundsgatan"])
+    text, log = correct_proper_nouns("svåringsgatan", ["Solgatan"])
     assert text == "svåringsgatan", f"phonetic guard failed — got {text!r}"
     assert log == []
 
@@ -140,19 +141,19 @@ def test_phonetic_fallback_respects_protected_words():
 def test_phonetic_fallback_rejects_large_length_diff():
     """Length difference > 2 disqualifies even if phonetic codes match.
     Stops weird 'short word collides with long word' false positives."""
-    # Construct a case: "stnf" vs "stanford" — both might encode similarly
+    # Construct a short source that may encode similarly to the fabricated name
     # but length diff is 4, exceeding PHONETIC_MAX_LEN_DIFF=2.
-    text, log = correct_proper_nouns("stnf", ["Stanford"])
+    text, log = correct_proper_nouns("stnf", ["Stanfyrd"])
     assert text == "stnf"
     assert log == []
 
 
 def test_existing_high_similarity_match_still_works():
     """Phonetic fallback must NOT regress the normal 70%+ char-similarity path."""
-    # sundingsgatan / Sundsgatan = 87% char ratio — should match via the
+    # solgatam / Solgatan = 90% char ratio — should match via the
     # original ratio path, not phonetic.
-    text, log = correct_proper_nouns("sundingsgatan", ["Sundsgatan"])
-    assert text == "Sundsgatan"
+    text, log = correct_proper_nouns("solgatam", ["Solgatan"])
+    assert text == "Solgatan"
     assert len(log) == 1
     assert log[0][2] >= 70  # via the high-confidence ratio path
 
@@ -169,20 +170,20 @@ def test_protected_words_not_logged():
     assert log == [], f"protected word leaked into log — log={log!r}"
 
 
-def test_push_not_corrected_to_opus_regression():
-    """Regression for 2026-04-15: 'push' was being mapped to 'Opus' at 75% ratio.
+def test_push_not_corrected_to_fabricated_name():
+    """Synthetic regression: 'push' must not map to 'Pusha'.
 
-    'push' is now in PROTECTED_WORDS as a common English verb. Even with 'Opus'
-    in the vocabulary (because the repo path is 'claude-opus-4-6'), the matcher
+    'push' is in PROTECTED_WORDS as a common English verb. Even with 'Pusha'
+    in the vocabulary, the matcher
     must leave 'push' alone.
     """
     text, log = correct_proper_nouns(
         "Did you push everything to GitHub?",
-        ["Opus", "GitHub"],
+        ["Pusha", "GitHub"],
     )
-    assert "Opus" not in text or "Opus" in text and "push" in text.lower(), \
-        f"push should not be mapped to Opus — text={text!r}"
-    # Also: nothing logged about a push→Opus correction
+    assert "Pusha" not in text or "Pusha" in text and "push" in text.lower(), \
+        f"push should not be mapped to Pusha — text={text!r}"
+    # Also: nothing logged about a push-to-name correction.
     assert all("push" != entry[0] for entry in log), \
         f"push correction leaked into log — log={log!r}"
 
@@ -217,11 +218,11 @@ def test_short_word_threshold_blocks_low_confidence():
 def test_case_only_correction_does_not_fire():
     """#70: lowercase form identical to vocab entry is NOT a typo. Don't
     capitalize 'measuring' to 'Measuring' just because some title contains
-    'Measuring'. Common words wrongly capitalized was the symptom that
-    motivated this check (observed during testing)."""
-    text, log = correct_proper_nouns("the street sunds", ["Sunds"])
-    assert "sunds" in text, f"case-only correction wrongly fired — text={text!r}"
-    assert "Sunds" not in text, f"case-only correction wrongly fired — text={text!r}"
+    'Measuring'. This independently fabricated fixture exercises the generic
+    case-only failure class."""
+    text, log = correct_proper_nouns("the street orvyn", ["Orvyn"])
+    assert "orvyn" in text, f"case-only correction wrongly fired — text={text!r}"
+    assert "Orvyn" not in text, f"case-only correction wrongly fired — text={text!r}"
     assert log == [], f"case-only correction should produce empty log, got {log}"
 
 
@@ -229,15 +230,13 @@ def test_real_typo_at_5_letters_still_corrected():
     """Real typos in 5-letter words ARE corrected (the original intent of
     the test that was here before #70 fix). Not a case-only difference —
     actual character substitution that passes the fuzzy threshold."""
-    # 'sunfs' vs 'Sunds' is one char diff — should fuzzy-match at high score
-    text, log = correct_proper_nouns("the street sunfs", ["Sunds"])
-    assert "Sunds" in text, f"genuine 5-letter typo did not fire — text={text!r}"
+    # 'orvin' vs 'Orvyn' is one char diff — should fuzzy-match at high score
+    text, log = correct_proper_nouns("the street orvin", ["Orvyn"])
+    assert "Orvyn" in text, f"genuine 5-letter typo did not fire — text={text!r}"
 
 
 def test_case_plural_correction_does_not_fire():
-    """#86: case+plural is not a typo. 'science' must not become 'Sciences'
-    (regression case: 'computer science conferences' was rewritten
-    to 'computer Sciences conferences')."""
+    """#86: case+plural is not a typo. 'science' must not become 'Sciences'."""
     text, log = correct_proper_nouns(
         "engaged in computer science conferences", ["Sciences"])
     assert "science conferences" in text, f"case+plural fired — text={text!r}"
@@ -245,9 +244,7 @@ def test_case_plural_correction_does_not_fire():
 
 
 def test_plural_to_singular_does_not_fire():
-    """#86 reverse direction: 'sciences' must not become 'Science'
-    (regression case: 'AI for social sciences' was rewritten to
-    'AI for social Science')."""
+    """#86 reverse direction: 'sciences' must not become 'Science'."""
     text, log = correct_proper_nouns(
         "a conference on AI for social sciences", ["Science"])
     assert "sciences" in text, f"plural-to-singular fired — text={text!r}"
@@ -257,8 +254,17 @@ def test_plural_to_singular_does_not_fire():
 def test_lowercase_vocab_entry_never_replaces():
     """#86: only proper-noun-shaped (capitalized) vocabulary entries may
     replace words. A lowercase-initial entry is never a name."""
-    text, log = correct_proper_nouns("the street sunfs", ["sunds"])
-    assert text == "the street sunfs", f"lowercase vocab fired — text={text!r}"
+    text, log = correct_proper_nouns("the street orvin", ["orvyn"])
+    assert text == "the street orvin", f"lowercase vocab fired — text={text!r}"
+    assert log == [], f"expected empty log, got {log}"
+
+
+def test_case_tense_correction_does_not_fire():
+    """#86 residual: case+tense is not a typo. 'evaluate' must not become
+    'Evaluated'."""
+    text, log = correct_proper_nouns(
+        "we evaluate the results carefully", ["Evaluated"])
+    assert "evaluate the results" in text, f"case+tense fired — text={text!r}"
     assert log == [], f"expected empty log, got {log}"
 
 

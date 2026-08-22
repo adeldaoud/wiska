@@ -6,9 +6,10 @@ from transcription.base import TranscriptionSegment
 from diarization import create_backend as create_diarization_backend
 from diarization.base import SpeakerSegment
 from file_transcriber.markdown_writer import MarkdownWriter
+from file_transcriber.config import configured_model_name
 from formatting.processor import FormattingProcessor
 
-logger = logging.getLogger("localwisper")
+logger = logging.getLogger("wiska")
 
 def _check_ffmpeg():
     try:
@@ -112,7 +113,7 @@ def transcribe_file(
 
         lang_names = {"en": "English", "sv": "Swedish"}
         lang_display = lang_names.get(detected_language, detected_language)
-        model_name = transcription_config.get("model", "large-v3-turbo")
+        model_name = configured_model_name(transcription_config)
 
         md_content = MarkdownWriter.generate(
             filename=filename, duration_seconds=duration, segments=segments,
@@ -121,7 +122,8 @@ def transcribe_file(
         )
         MarkdownWriter.write_to_file(md_content, output_path)
         if progress_callback: progress_callback(1.0, "Complete.")
-        logger.info(f"Transcription saved to {output_path}")
+        logger.info("Transcription saved")
+        logger.debug("Transcription output path: %s", output_path)
         return output_path
     finally:
         if temp_wav and os.path.exists(temp_wav):

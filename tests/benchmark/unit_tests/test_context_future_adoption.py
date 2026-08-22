@@ -17,8 +17,8 @@ from result_thread import _resolve_context_future  # noqa: E402
 
 class _FakeContext:
     def __init__(self):
-        self.proper_nouns = ["Mei-Lin Zhang"]
-        self.vocabulary_boost = "Mei-Lin Zhang"
+        self.proper_nouns = ["Zia-Li Merin"]
+        self.vocabulary_boost = "Zia-Li Merin"
         self.mode = "email"
 
 
@@ -56,7 +56,7 @@ def test_raising_future_returns_none():
 
 
 def test_unhealthy_state_skips_wait_for_pending_future():
-    """#80: after one timeout, a pending future is skipped
+    """After one timeout, a pending future is skipped
     instantly instead of waiting the full timeout on every paste."""
     import result_thread as rt
     rt._CTX_LAST_TIMED_OUT = True

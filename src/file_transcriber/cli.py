@@ -1,7 +1,7 @@
 import argparse, sys, os
 
 def parse_args(args=None):
-    parser = argparse.ArgumentParser(prog="localwisper", description="LocalWisper - Local voice-to-text tool")
+    parser = argparse.ArgumentParser(prog="wiska", description="Wiska - Local voice-to-text tool")
     subparsers = parser.add_subparsers(dest="command")
     tp = subparsers.add_parser("transcribe", help="Transcribe an audio file to Markdown")
     tp.add_argument("file", help="Path to audio file")
@@ -22,6 +22,12 @@ def run_cli(args=None):
     else:
         print(f"Unknown command: {parsed.command}", file=sys.stderr)
         sys.exit(1)
+
+
+def run_transcribe_cli(args=None):
+    """Installed convenience entry point: `wiska-transcribe FILE ...`."""
+    cli_args = list(sys.argv[1:] if args is None else args)
+    run_cli(["transcribe", *cli_args])
 
 def _run_transcribe(args):
     from file_transcriber.transcriber import transcribe_file
@@ -46,11 +52,20 @@ def _run_transcribe(args):
         if fraction >= 1.0: print()
 
     try:
+        model_options = config.get_config_section("model_options") or {}
+        local_options = model_options.get("local", {})
+        transcription_config = {
+            "backend": "whisper",
+            "model_size": local_options.get("model", "large-v3-turbo"),
+            "device": local_options.get("device", "auto"),
+            "compute_type": local_options.get("compute_type", "auto"),
+            "language": (model_options.get("common", {}) or {}).get("language"),
+        }
         result_path = transcribe_file(
             input_path=args.file, output_path=output_path,
-            transcription_config=config.get_config_section("transcription") if config.config_file_exists() else {},
-            diarization_config=config.get_config_section("diarization") if config.config_file_exists() else {},
-            formatting_config=config.get_config_section("formatting") if config.config_file_exists() else {},
+            transcription_config=transcription_config,
+            diarization_config=config.get_config_section("diarization_options") or {},
+            formatting_config=config.get_config_section("formatting_options") or {},
             language=args.language, min_speakers=min_speakers, max_speakers=max_speakers,
             no_diarize=args.no_diarize, progress_callback=progress,
         )
@@ -60,6 +75,6 @@ def _run_transcribe(args):
         sys.exit(1)
 
 def _run_gui():
-    from main import WhisperWriterApp
-    app = WhisperWriterApp()
+    from main import WiskaApp
+    app = WiskaApp()
     app.run()
